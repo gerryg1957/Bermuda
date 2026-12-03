@@ -140,6 +140,8 @@ pub struct GameListPlayerMetadata<'a> {
 pub struct GameListQuery {
     pub player: Option<String>,
     pub versus: Option<String>,
+    /// Literal case-insensitive substring search; exact matching remains the default.
+    pub partial_names: bool,
 
     /*
      * These ID sets are populated when the same query is used for in-memory
@@ -163,6 +165,7 @@ impl Default for GameListQuery {
         Self {
             player: None,
             versus: None,
+            partial_names: false,
             resolved_player_ids: Vec::new(),
             resolved_versus_ids: Vec::new(),
             colour: PlayerColour::Either,
@@ -197,41 +200,43 @@ impl GameListQuery {
 
             (Some(player), None) => match self.colour {
                 PlayerColour::Black => {
-                    player_metadata_matches(player, &self.resolved_player_ids, black_player)
+                    player_metadata_matches(player, &self.resolved_player_ids, black_player, self.partial_names)
                 }
 
                 PlayerColour::White => {
-                    player_metadata_matches(player, &self.resolved_player_ids, white_player)
+                    player_metadata_matches(player, &self.resolved_player_ids, white_player, self.partial_names)
                 }
 
                 PlayerColour::Either => {
-                    player_metadata_matches(player, &self.resolved_player_ids, black_player)
-                        || player_metadata_matches(player, &self.resolved_player_ids, white_player)
+                    player_metadata_matches(player, &self.resolved_player_ids, black_player, self.partial_names)
+                        || player_metadata_matches(player, &self.resolved_player_ids, white_player, self.partial_names)
                 }
             },
 
             (Some(player), Some(versus)) => match self.colour {
                 PlayerColour::Black => {
-                    player_metadata_matches(player, &self.resolved_player_ids, black_player)
-                        && player_metadata_matches(versus, &self.resolved_versus_ids, white_player)
+                    player_metadata_matches(player, &self.resolved_player_ids, black_player, self.partial_names)
+                        && player_metadata_matches(versus, &self.resolved_versus_ids, white_player, self.partial_names)
                 }
 
                 PlayerColour::White => {
-                    player_metadata_matches(player, &self.resolved_player_ids, white_player)
-                        && player_metadata_matches(versus, &self.resolved_versus_ids, black_player)
+                    player_metadata_matches(player, &self.resolved_player_ids, white_player, self.partial_names)
+                        && player_metadata_matches(versus, &self.resolved_versus_ids, black_player, self.partial_names)
                 }
 
                 PlayerColour::Either => {
-                    (player_metadata_matches(player, &self.resolved_player_ids, black_player)
-                        && player_metadata_matches(versus, &self.resolved_versus_ids, white_player))
+                    (player_metadata_matches(player, &self.resolved_player_ids, black_player, self.partial_names)
+                        && player_metadata_matches(versus, &self.resolved_versus_ids, white_player, self.partial_names))
                         || (player_metadata_matches(
                             player,
                             &self.resolved_player_ids,
                             white_player,
+                            self.partial_names,
                         ) && player_metadata_matches(
                             versus,
                             &self.resolved_versus_ids,
                             black_player,
+                            self.partial_names,
                         ))
                 }
             },
@@ -284,6 +289,7 @@ fn player_metadata_matches(
     expected_source_name: &str,
     resolved_player_ids: &[i64],
     metadata: GameListPlayerMetadata<'_>,
+    partial_names: bool,
 ) -> bool {
     match metadata.player_id {
         /*
@@ -298,7 +304,9 @@ fn player_metadata_matches(
          */
         None => metadata
             .source_name
-            .is_some_and(|name| name.eq_ignore_ascii_case(expected_source_name)),
+            .is_some_and(|name| if partial_names {
+                name.to_ascii_lowercase().contains(&expected_source_name.to_ascii_lowercase())
+            } else { name.eq_ignore_ascii_case(expected_source_name) }),
     }
 }
 
@@ -330,22 +338,32 @@ fn result_matches(filter: GameResultFilter, result: Option<&str>) -> bool {
     }
 }
 
-fn player_side_condition(name_column: &str, player_id_column: &str, parameter: &str) -> String {
+fn player_side_condition(name_column: &str, player_id_column: &str, parameter: &str, partial_names: bool) -> String {
+    let name_matches = |column: &str| if partial_names {
+        format!("instr(lower({column}), lower({parameter})) > 0")
+    } else {
+        format!("{column} COLLATE NOCASE = {parameter}")
+    };
+    let source_match = name_matches(name_column);
+    let preferred_match = name_matches("filter_player.preferred_name");
+    let alias_match = name_matches("filter_alias.name");
+    let catalogue_match = name_matches("filter_catalogue_player.preferred_name");
+    let catalogue_alias_match = name_matches("filter_catalogue_alias.name");
     format!(
-        "(({player_id_column} IS NULL AND {name_column} COLLATE NOCASE = {parameter}) \
+        "(({player_id_column} IS NULL AND {source_match}) \
          OR \
          ({player_id_column} IS NOT NULL AND (\
              EXISTS (\
                  SELECT 1 \
                  FROM players AS filter_player \
                  WHERE filter_player.id = {player_id_column} \
-                   AND filter_player.preferred_name COLLATE NOCASE = {parameter}\
+                   AND {preferred_match}\
              ) \
              OR EXISTS (\
                  SELECT 1 \
                  FROM player_aliases AS filter_alias \
                  WHERE filter_alias.player_id = {player_id_column} \
-                   AND filter_alias.name COLLATE NOCASE = {parameter}\
+                   AND {alias_match}\
              ) \
              OR EXISTS (\
                  SELECT 1 \
@@ -353,7 +371,7 @@ fn player_side_condition(name_column: &str, player_id_column: &str, parameter: &
                  JOIN player_catalogue_players AS filter_catalogue_player \
                    ON filter_catalogue_player.catalogue_key = filter_player.catalogue_key \
                  WHERE filter_player.id = {player_id_column} \
-                   AND filter_catalogue_player.preferred_name COLLATE NOCASE = {parameter}\
+                   AND {catalogue_match}\
              ) \
              OR EXISTS (\
                  SELECT 1 \
@@ -361,23 +379,25 @@ fn player_side_condition(name_column: &str, player_id_column: &str, parameter: &
                  JOIN player_catalogue_aliases AS filter_catalogue_alias \
                    ON filter_catalogue_alias.catalogue_key = filter_player.catalogue_key \
                  WHERE filter_player.id = {player_id_column} \
-                   AND filter_catalogue_alias.name COLLATE NOCASE = {parameter}\
+                   AND {catalogue_alias_match}\
              )\
          )))"
     )
 }
 
-fn player_condition(colour: PlayerColour, parameter: &str) -> String {
+fn player_condition(colour: PlayerColour, parameter: &str, partial_names: bool) -> String {
     let black = player_side_condition(
         "selected_metadata.black_player",
         "selected_metadata.black_player_id",
         parameter,
+        partial_names,
     );
 
     let white = player_side_condition(
         "selected_metadata.white_player",
         "selected_metadata.white_player_id",
         parameter,
+        partial_names,
     );
 
     match colour {
@@ -391,29 +411,34 @@ fn matchup_condition(
     colour: PlayerColour,
     player_parameter: &str,
     versus_parameter: &str,
+    partial_names: bool,
 ) -> String {
     let black_player = player_side_condition(
         "selected_metadata.black_player",
         "selected_metadata.black_player_id",
         player_parameter,
+        partial_names,
     );
 
     let white_player = player_side_condition(
         "selected_metadata.white_player",
         "selected_metadata.white_player_id",
         player_parameter,
+        partial_names,
     );
 
     let black_versus = player_side_condition(
         "selected_metadata.black_player",
         "selected_metadata.black_player_id",
         versus_parameter,
+        partial_names,
     );
 
     let white_versus = player_side_condition(
         "selected_metadata.white_player",
         "selected_metadata.white_player_id",
         versus_parameter,
+        partial_names,
     );
 
     match colour {
@@ -473,8 +498,8 @@ fn normalise_date_to(value: Option<&str>) -> Option<String> {
 
 pub fn list_games(connection: &Connection, query: &GameListQuery) -> Result<Vec<GameListRow>> {
     let order_by = order_by_clause(query);
-    let player_condition = player_condition(query.colour, "?3");
-    let matchup_condition = matchup_condition(query.colour, "?3", "?4");
+    let player_condition = player_condition(query.colour, "?3", query.partial_names);
+    let matchup_condition = matchup_condition(query.colour, "?3", "?4", query.partial_names);
     let result_condition = result_condition(query.result);
     let date_from = normalise_date_from(query.date_from.as_deref());
     let date_to = normalise_date_to(query.date_to.as_deref());
@@ -670,8 +695,8 @@ pub fn list_game_occurrences(
      */
     order_by.push_str(", game_sources.id ASC");
 
-    let player_condition = player_condition(query.colour, "?3");
-    let matchup_condition = matchup_condition(query.colour, "?3", "?4");
+    let player_condition = player_condition(query.colour, "?3", query.partial_names);
+    let matchup_condition = matchup_condition(query.colour, "?3", "?4", query.partial_names);
     let result_condition = result_condition(query.result);
     let date_from = normalise_date_from(query.date_from.as_deref());
     let date_to = normalise_date_to(query.date_to.as_deref());
@@ -800,8 +825,8 @@ pub fn list_game_occurrences(
 }
 
 pub fn count_games(connection: &Connection, query: &GameListQuery) -> Result<u64> {
-    let player_condition = player_condition(query.colour, "?1");
-    let matchup_condition = matchup_condition(query.colour, "?1", "?2");
+    let player_condition = player_condition(query.colour, "?1", query.partial_names);
+    let matchup_condition = matchup_condition(query.colour, "?1", "?2", query.partial_names);
     let result_condition = result_condition(query.result);
     let date_from = normalise_date_from(query.date_from.as_deref());
     let date_to = normalise_date_to(query.date_to.as_deref());
@@ -1623,6 +1648,33 @@ VALUES (
             vec![2]
         );
 
+        Ok(())
+    }
+
+    #[test]
+    fn partial_player_names_match_sources_aliases_and_opponents() -> Result<()> {
+        let connection = populated_test_connection()?;
+        connection.execute("UPDATE game_metadata SET black_player = 'gensei0528' WHERE game_source_id = 3", [])?;
+        for (name, expected) in [("gensei", vec![2]), ("GENSeI", vec![2]),
+            ("0528", vec![2]), ("ferred Alpha", vec![1]), ("A. Al", vec![1]),
+            ("Catalogue Al", vec![1]), ("Supplied Al", vec![1]), ("%", vec![]), ("_", vec![])] {
+            let query = GameListQuery { player: Some(name.into()), partial_names: true, ..GameListQuery::default() };
+            assert_eq!(list_games(&connection, &query)?.iter().map(|g| g.game_id).collect::<Vec<_>>(), expected, "{name}");
+            assert_eq!(count_games(&connection, &query)?, expected.len() as u64);
+            let occurrences = list_game_occurrences(&connection, &query)?;
+            assert!(occurrences.iter().all(|g| expected.contains(&g.game_id)));
+            assert_eq!(occurrences.is_empty(), expected.is_empty());
+        }
+        let mut query = GameListQuery { player: Some("gensei".into()), ..GameListQuery::default() };
+        assert!(list_games(&connection, &query)?.is_empty(), "Exact remains default");
+        query.partial_names = true;
+        query.versus = Some("DEL".into());
+        assert_eq!(count_games(&connection, &query)?, 1);
+        query.colour = PlayerColour::White;
+        assert_eq!(count_games(&connection, &query)?, 0);
+        query.colour = PlayerColour::Black;
+        query.date_from = Some("2026".into());
+        assert_eq!(count_games(&connection, &query)?, 0);
         Ok(())
     }
 

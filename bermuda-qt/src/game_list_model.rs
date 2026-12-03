@@ -127,6 +127,7 @@ pub mod ffi {
             date_from: &QString,
             date_to: &QString,
             result: &QString,
+            partial_names: bool,
         ) -> bool;
 
         #[qsignal]
@@ -428,6 +429,7 @@ impl ffi::GameListModel {
         date_from: &QString,
         date_to: &QString,
         result: &QString,
+        partial_names: bool,
     ) -> bool {
         let mut sort_fields = Vec::new();
         let mut seen_columns = Vec::new();
@@ -520,6 +522,7 @@ impl ffi::GameListModel {
         }
 
         let query = GameListQuery {
+            partial_names,
             player: optional_filter(player),
             versus: optional_filter(versus),
             colour: player_colour,

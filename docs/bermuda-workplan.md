@@ -6,6 +6,16 @@
 
 ## Latest workflow update
 
+3 December 2026: My games catalogue searches now accept a case-insensitive part
+of a player or opponent name (no wildcard syntax required). Exact professional
+catalogue searches and identity assignment remain unchanged. Show all games
+resets the search, empty results offer the same action, and applied criteria
+remain visible while editing fields.
+
+3 December 2026: My games now offers Clear import highlights above the list.
+Recent imports use a light tint and outline, separate from the solid selected
+row. Clearing the markers preserves the current selection and all game data.
+
 23 November 2026: Study → My games now checks the existing player-name aliases.
 Recognised personal games offer Add to My games; existing entries show In My
 games. This is my game… lets the user choose Black/White for one game, with an

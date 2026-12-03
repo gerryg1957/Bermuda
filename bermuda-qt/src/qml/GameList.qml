@@ -300,6 +300,18 @@ Kirigami.AbstractCard {
     property string appliedCatalogueDateFrom: ""
     property string appliedCatalogueDateTo: ""
     property string appliedCatalogueResult: "any"
+    readonly property string catalogueSearchSummary: {
+        const parts = []
+        if (appliedCataloguePlayer.length) parts.push(qsTr("Player: %1").arg(appliedCataloguePlayer))
+        if (appliedCatalogueVersus.length) parts.push(qsTr("Versus: %1").arg(appliedCatalogueVersus))
+        if (appliedCatalogueColour !== "either") parts.push(qsTr("Colour: %1").arg(appliedCatalogueColour))
+        if (appliedCatalogueEvent.length) parts.push(qsTr("Event: %1").arg(appliedCatalogueEvent))
+        if (appliedCatalogueDateFrom.length) parts.push(qsTr("From: %1").arg(appliedCatalogueDateFrom))
+        if (appliedCatalogueDateTo.length) parts.push(qsTr("To: %1").arg(appliedCatalogueDateTo))
+        if (appliedCatalogueResult !== "any") parts.push(qsTr("Result: %1").arg(appliedCatalogueResult))
+        return parts.length ? qsTr("Current search — %1").arg(parts.join(" · ")) : ""
+    }
+
 
     property string searchFilterPlayer: ""
     property string searchFilterVersus: ""
@@ -427,7 +439,7 @@ Kirigami.AbstractCard {
                     state.appliedCatalogueEvent,
                     state.appliedCatalogueDateFrom,
                     state.appliedCatalogueDateTo,
-                    state.appliedCatalogueResult)) {
+                    state.appliedCatalogueResult, myGames)) {
             if (myGames)
                 myGamesProjectLoaded = false
             else
@@ -530,6 +542,20 @@ Kirigami.AbstractCard {
         }
 
         ensureCurrentProjectLoaded()
+    }
+
+    function showAllGames() {
+        cataloguePlayer = ""
+        catalogueVersus = ""
+        catalogueColour = "either"
+        catalogueEvent = ""
+        catalogueDateFrom = ""
+        catalogueDateTo = ""
+        catalogueResult = "any"
+        cataloguePlayerField.text = ""
+        catalogueVersusField.text = ""
+        catalogueColourBox.currentIndex = 0
+        applyCatalogueSearch()
     }
 
     function applyCatalogueSearch() {
@@ -1545,7 +1571,7 @@ Kirigami.AbstractCard {
                         Layout.column: 1
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
-                        placeholderText: qsTr("Exact player name")
+                        placeholderText: root.showingMyGames ? qsTr("Player name or part of name") : qsTr("Exact player name")
                         text: root.cataloguePlayer
                         onTextChanged: root.cataloguePlayer = text
                         onAccepted: root.applyCatalogueSearch()
@@ -1572,7 +1598,7 @@ Kirigami.AbstractCard {
                         Layout.columnSpan: cataloguePrimaryGrid.wide ? 1 : 2
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
-                        placeholderText: qsTr("Exact opponent name or blank")
+                        placeholderText: root.showingMyGames ? qsTr("Opponent name or part of name") : qsTr("Exact opponent name or blank")
                         text: root.catalogueVersus
                         onTextChanged: root.catalogueVersus = text
                         onAccepted: root.applyCatalogueSearch()
@@ -1583,20 +1609,8 @@ Kirigami.AbstractCard {
                     spacing: Kirigami.Units.smallSpacing
                     Button { text: qsTr("Search"); onClicked: root.applyCatalogueSearch() }
                     Button {
-                        text: qsTr("Clear")
-                        onClicked: {
-                            root.cataloguePlayer = ""
-                            root.catalogueVersus = ""
-                            root.catalogueColour = "either"
-                            root.catalogueEvent = ""
-                            root.catalogueDateFrom = ""
-                            root.catalogueDateTo = ""
-                            root.catalogueResult = "any"
-                            cataloguePlayerField.text = ""
-                            catalogueVersusField.text = ""
-                            catalogueColourBox.currentIndex = 0
-                            root.applyCatalogueSearch()
-                        }
+                        text: qsTr("Show all games")
+                        onClicked: root.showAllGames()
                     }
                     Button {
                         text: root.appliedCatalogueExtraFilterCount > 0
@@ -1609,6 +1623,12 @@ Kirigami.AbstractCard {
                         ToolTip.visible: hovered
                         ToolTip.text: qsTr("Sort by several fields in sequence")
                     }
+                }
+                Label {
+                    Layout.fillWidth: true
+                    visible: root.catalogueSearchSummary.length > 0
+                    text: root.catalogueSearchSummary
+                    wrapMode: Text.WordWrap
                 }
                 Label {
                     Layout.fillWidth: true
@@ -1710,6 +1730,14 @@ Kirigami.AbstractCard {
             Layout.fillWidth: true
             visible: mainTabs.currentIndex === 1
             spacing: Kirigami.Units.smallSpacing
+
+            Button {
+                text: qsTr("Clear import highlights")
+                visible: root.importedGameIds.length > 0
+                onClicked: root.importedGameIds = []
+                ToolTip.visible: hovered
+                ToolTip.text: qsTr("Clear the recent-import markers; keep all games and the current selection")
+            }
 
             Button {
                 text: qsTr("Remove selected game…")
@@ -2380,7 +2408,8 @@ Kirigami.AbstractCard {
                 rightPadding: verticalScrollBar.width + 4
                 clip: true
 
-                highlighted: root.selectedRow === index || (root.showingMyGames && root.importedGameIds.indexOf(gameId) >= 0)
+                readonly property bool recentlyImported: root.showingMyGames && root.importedGameIds.indexOf(gameId) >= 0
+                highlighted: root.selectedRow === index
 
                 background: Rectangle {
                     anchors {
@@ -2395,11 +2424,18 @@ Kirigami.AbstractCard {
 
                     radius: 4
 
+                    // Selection stays solid; recent imports use a quiet tint and outline.
+                    border.width: rowDelegate.recentlyImported && !rowDelegate.highlighted ? 1 : 0
+                    border.color: rowDelegate.palette.highlight
                     color: rowDelegate.highlighted
                         ? rowDelegate.palette.highlight
-                        : rowDelegate.hovered
-                            ? rowDelegate.palette.alternateBase
-                            : "transparent"
+                        : rowDelegate.recentlyImported
+                            ? Qt.rgba(rowDelegate.palette.highlight.r,
+                                      rowDelegate.palette.highlight.g,
+                                      rowDelegate.palette.highlight.b, 0.12)
+                            : rowDelegate.hovered
+                                ? rowDelegate.palette.alternateBase
+                                : "transparent"
                 }
 
                 function gameDetails() {
@@ -2502,6 +2538,11 @@ Kirigami.AbstractCard {
             Kirigami.PlaceholderMessage {
                 anchors.centerIn: parent
                 visible: gameView.count === 0
+                helpfulAction: Kirigami.Action {
+                    text: root.showingMyGames ? qsTr("Show all my games") : qsTr("Show all games")
+                    enabled: root.projectLoaded && root.catalogueSearchSummary.length > 0
+                    onTriggered: root.showAllGames()
+                }
 
                 text: {
                                      if (root.projectPath.length === 0) {
