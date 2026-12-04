@@ -466,7 +466,7 @@ fn score_graph(run: &GameAnalysis) -> String {
     s.push_str("\"/></svg>");
     s
 }
-fn board_svg(board: &Board, played: Option<u16>) -> String {
+pub(crate) fn board_svg(board: &Board, played: Option<u16>) -> String {
     let size = u16::from(board.size());
     let end = 25 + (size - 1) * 20;
     let mut s = format!(

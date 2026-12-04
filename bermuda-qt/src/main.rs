@@ -9,6 +9,7 @@ mod game_list_model;
 mod joseki_model;
 mod player_identity_model;
 mod personal_report_model;
+mod horrors_model;
 mod personal_import_model;
 mod personal_snapshot_model;
 mod search_result_model;

@@ -68,6 +68,7 @@ Frame {
             .sort(function(a, b) { return b.win_loss - a.win_loss })
         return Object.assign({}, game, {move: examples.length ? examples[0].move : 1})
     }
+    signal openHorrors()
     signal closeReport()
     signal manageNames()
     signal openDecision(var decision)
@@ -112,10 +113,25 @@ Frame {
         RowLayout {
             Layout.fillWidth: true
             Label { text: qsTr("My games · Report card"); font.pixelSize: 22; font.bold: true; Layout.fillWidth: true; wrapMode: Text.Wrap }
-            Button { text: qsTr("Reports…"); enabled: !panel.batchBusy && !reportModel.loading; onClicked: snapshotsDialog.openForProject(panel.projectPath) }
             Button { text: qsTr("Back to Home"); onClicked: panel.closeReport() }
         }
-        Label { text: panel.importedIds.length ? qsTr("Analysis for the %1 games selected from your import. Only games with an identified playing colour are included.").arg(panel.importedIds.length) : (reportPreferences.gameLimit === 0 ? qsTr("Live summary across all identified games.") : qsTr("Live summary across your most recent %1 identified games.").arg(reportPreferences.gameLimit)); wrapMode: Text.Wrap; Layout.fillWidth: true }
+        Flow {
+            Layout.fillWidth: true
+            spacing: 8
+            Button {
+                text: qsTr("Progress & reports…")
+                enabled: !panel.batchBusy && !reportModel.loading
+                onClicked: snapshotsDialog.openForProject(panel.projectPath)
+                ToolTip.visible: hovered
+                ToolTip.text: qsTr("Trends, weekly reports and your saved reports.")
+            }
+            Button {
+                text: qsTr("Chamber of Horrors…")
+                enabled: !panel.batchBusy && !reportModel.loading
+                onClicked: panel.openHorrors()
+            }
+        }
+        Label { text: panel.importedIds.length ? qsTr("%1 imported games selected").arg(panel.importedIds.length) : (reportPreferences.gameLimit === 0 ? qsTr("All my games") : qsTr("Most recent %1 games").arg(reportPreferences.gameLimit)); wrapMode: Text.Wrap; Layout.fillWidth: true }
         RowLayout {
             visible: panel.importedIds.length === 0
             enabled: !panel.batchBusy && !reportModel.loading
@@ -199,7 +215,7 @@ Frame {
             }
             Label {
                 Layout.fillWidth: true; wrapMode: Text.Wrap
-                visible: panel.report.needs_names === false || panel.queue.remaining > 0
+                visible: panel.queue.remaining > 0 || batchSettings.visible
                 text: panel.queue.remaining > 0
                     ? qsTr("Saved queue · %1 visits · %2 rules. Resume uses its original settings. New imports do not join this queue.").arg(panel.queue.visits).arg(panel.queue.rules)
                     : qsTr("Pending and partial games in this report · %1 visits · %2 rules · recorded komi (fallback %3). Matching checkpoints are reused; other saved runs are retained.").arg(batchVisits.value).arg(batchRules.currentText).arg(batchKomi.text)
@@ -252,7 +268,7 @@ Frame {
                     text: qsTr("First tell Bermuda which player names are yours.")
                     wrapMode: Text.Wrap; Layout.fillWidth: true
                 }
-                Button { text: qsTr("Manage my names…"); onClicked: panel.manageNames() }
+                Button { text: qsTr("Manage my names…"); visible: panel.report.needs_names === true || (panel.report.total || 0) > (panel.report.identified || 0); onClicked: panel.manageNames() }
                 ColumnLayout {
                     visible: panel.report.selected !== undefined
                     Layout.fillWidth: true
@@ -263,6 +279,7 @@ Frame {
                     }
                     ProgressBar { Layout.fillWidth: true; from: 0; to: Math.max(1, panel.report.selected || 0); value: panel.report.complete || 0 }
                     Label {
+                        visible: panel.importedIds.length ? panel.importedIds.length > (panel.report.selected || 0) : (panel.report.total || 0) > (panel.report.identified || 0)
                         text: panel.importedIds.length
                             ? qsTr("%1 of %2 imported games identified. %3 excluded because your colour is unknown or ambiguous.")
                                 .arg(panel.report.selected || 0).arg(panel.importedIds.length)
@@ -275,7 +292,7 @@ Frame {
                 }
                 Label {
                     visible: panel.groups.length === 0 && panel.report.needs_names === false
-                    text: qsTr("No saved whole-game analysis in this selection yet. Use Analyse pending games, or open an individual game below.")
+                    text: qsTr("No saved whole-game analysis in this selection yet. Use Analyse pending games, or expand Games below.")
                     wrapMode: Text.Wrap; Layout.fillWidth: true
                 }
                 ComboBox {
@@ -286,11 +303,6 @@ Frame {
                         return qsTr("Analysis set %1 · %2 games · %3 visits · %4 · komi %5")
                             .arg(i+1).arg(g.games).arg(g.visits).arg(g.rules).arg(g.komi)
                     })
-                }
-                Label {
-                    visible: panel.groups.length > 1
-                    text: qsTr("Different engine or analysis settings are kept in separate sets.")
-                    wrapMode: Text.Wrap; Layout.fillWidth: true
                 }
                 ColumnLayout {
                     visible: panel.groups.length > 0
@@ -319,84 +331,45 @@ Frame {
                             Label { text: (panel.group.buckets || [0,0,0,0])[index]; Layout.preferredWidth: 42; horizontalAlignment: Text.AlignRight }
                         }
                     }
+                    Button {
+                        id: aboutFigures
+                        text: qsTr("About these figures")
+                        checkable: true
+                    }
                     Label {
-                        text: qsTr("Estimated points lost per move. Below 1 includes estimated gains. Partial games contribute only assessed moves; this is not a playing-strength grade.")
+                        visible: aboutFigures.checked
+                        text: qsTr("Estimated points lost per move. Below 1 includes estimated gains. Partial games contribute only assessed moves. These estimates are not a playing-strength grade. Different engine or analysis settings are kept in separate sets.")
                         wrapMode: Text.Wrap; Layout.fillWidth: true
                     }
-                    Label { text: qsTr("Changes in winning chances"); font.pixelSize: 18; font.bold: true; Layout.topMargin: 10 }
-                    Label {
-                        Layout.fillWidth: true; wrapMode: Text.Wrap
-                        text: qsTr("Largest drops of at least 5 percentage points in your estimated winning chance. These are prompts to investigate, not a verdict on where the game was lost.")
-                    }
-                    Label { visible: (panel.group.win_examples || []).length === 0; text: qsTr("No saved drops above this threshold.") }
+                }
+                Button {
+                    id: showGames
+                    text: qsTr("Games")
+                    checkable: true
+                }
+                ColumnLayout {
+                    visible: showGames.checked
+                    Layout.fillWidth: true
+                    Label { visible: panel.groups.length > 0; text: qsTr("Analysed games"); font.pixelSize: 18; font.bold: true }
                     Repeater {
-                        model: panel.group.win_examples || []
+                        model: panel.group.analysed || []
                         delegate: ItemDelegate {
                             required property var modelData
                             Layout.fillWidth: true
-                            contentItem: ColumnLayout {
-                                Label {
-                                    text: modelData.title + " · " + (modelData.date || qsTr("Undated"))
-                                    font.bold: true; wrapMode: Text.Wrap; Layout.fillWidth: true
-                                }
-                                Label {
-                                    text: qsTr("Move %1 · You: %2 · −%3 percentage points")
-                                        .arg(modelData.move).arg(modelData.colour).arg(modelData.win_loss.toFixed(1))
-                                    wrapMode: Text.Wrap; Layout.fillWidth: true
-                                }
-                                Label { text: panel.contextText(modelData); wrapMode: Text.Wrap; Layout.fillWidth: true }
-                                Label { text: qsTr("Open this game at the decision →"); opacity: 0.75 }
-                            }
-                            onClicked: panel.openDecision(modelData)
+                            text: modelData.title + " · " + (modelData.complete ? qsTr("Complete")
+                                : qsTr("Partial · %1/%2 positions").arg(modelData.positions).arg(modelData.total))
+                            onClicked: panel.openGame(modelData)
                         }
                     }
-                    Label { text: qsTr("Large point losses"); font.pixelSize: 18; font.bold: true; Layout.topMargin: 10 }
-                    Label {
-                        visible: (panel.group.examples || []).length === 0
-                        text: qsTr("No assessed moves lost an estimated point or more in this set.")
-                        wrapMode: Text.Wrap; Layout.fillWidth: true
-                    }
+                    Label { visible: (panel.report.pending || []).length > 0; text: qsTr("Awaiting analysis"); font.pixelSize: 18; font.bold: true }
                     Repeater {
-                        model: panel.group.examples || []
+                        model: panel.report.pending || []
                         delegate: ItemDelegate {
                             required property var modelData
                             Layout.fillWidth: true
-                            contentItem: ColumnLayout {
-                                Label {
-                                    text: modelData.title + " · " + (modelData.date || qsTr("Undated"))
-                                    font.bold: true; wrapMode: Text.Wrap; Layout.fillWidth: true
-                                }
-                                Label {
-                                    text: qsTr("Move %1 · You: %2 · ≈%3 points")
-                                        .arg(modelData.move).arg(modelData.colour).arg(modelData.loss.toFixed(1))
-                                    wrapMode: Text.Wrap; Layout.fillWidth: true
-                                }
-                                Label { text: panel.contextText(modelData); wrapMode: Text.Wrap; Layout.fillWidth: true }
-                                Label { text: qsTr("Open this game at the decision →"); opacity: 0.75 }
-                            }
-                            onClicked: panel.openDecision(modelData)
+                            text: modelData.title + " · " + (modelData.date || qsTr("Undated"))
+                            onClicked: panel.openGame(modelData)
                         }
-                    }
-                }
-                Label { visible: panel.groups.length > 0; text: qsTr("Analysed games"); font.pixelSize: 18; font.bold: true }
-                Repeater {
-                    model: panel.group.analysed || []
-                    delegate: ItemDelegate {
-                        required property var modelData
-                        Layout.fillWidth: true
-                        text: modelData.title + " · " + (modelData.complete ? qsTr("Complete")
-                            : qsTr("Partial · %1/%2 positions").arg(modelData.positions).arg(modelData.total))
-                        onClicked: panel.openGame(modelData)
-                    }
-                }
-                Label { visible: (panel.report.pending || []).length > 0; text: qsTr("Awaiting analysis"); font.pixelSize: 18; font.bold: true }
-                Repeater {
-                    model: panel.report.pending || []
-                    delegate: ItemDelegate {
-                        required property var modelData
-                        Layout.fillWidth: true
-                        text: modelData.title + " · " + (modelData.date || qsTr("Undated"))
-                        onClicked: panel.openGame(modelData)
                     }
                 }
             }

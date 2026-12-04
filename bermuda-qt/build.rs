@@ -27,6 +27,7 @@ fn main() {
             .qml_file("src/qml/StudyToolBar.qml")
             .qml_file("src/qml/NavigationHome.qml")
             .qml_file("src/qml/PersonalReportPanel.qml")
+            .qml_file("src/qml/HorrorsDialog.qml")
             .qml_file("src/qml/PersonalSnapshotsDialog.qml")
             .qml_file("src/qml/ReportTrends.qml")
             .qml_file("src/qml/LiveTrends.qml")
@@ -46,6 +47,7 @@ fn main() {
     .file("src/game_list_model.rs")
     .file("src/player_identity_model.rs")
     .file("src/personal_report_model.rs")
+    .file("src/horrors_model.rs")
     .file("src/personal_import_model.rs")
     .file("src/personal_snapshot_model.rs")
     .build();

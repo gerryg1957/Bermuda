@@ -1090,17 +1090,32 @@ ApplicationWindow {
         onRefreshStudies: studyLibraryDialog.refreshEntries()
     }
 
+    property bool reviewFromHorrors: false
+    HorrorsDialog {
+        id: horrorsDialog
+        parent: Overlay.overlay
+        projectPath: root.personalProjectPath
+        onInvestigate: function(entry) {
+            if (gameController.whole_game_busy || gameController.katago_analysis_in_progress) {
+                horrorsDialog.navigationError = qsTr("Finish or pause the current analysis before investigating another game.")
+                return
+            }
+            if (root.openPersonalReportGame(entry)) {
+                root.reviewFromHorrors = true
+                root.reviewFromPersonalReport = false
+                close()
+            } else {
+                horrorsDialog.navigationError = personalReport.openError
+            }
+        }
+    }
     property bool personalReportActive: false
     property bool reviewFromPersonalReport: false
-    property bool reportNeedsBoard: false
     property int lastReportGameId: -1
     property int lastReportMove: 0
     property string lastReportProject: ""
     function openPersonalReport(importedIds) {
         personalReport.importedIds = importedIds || []
-        root.reportNeedsBoard = !(root.reviewFromPersonalReport
-            && wholeGameReview.controller === gameController && wholeGameReview.matchesLoaded
-            && !root.navigationHomeVisible)
         root.wholeGameReviewActive = false
         root.personalReportActive = true
         personalReport.refresh()
@@ -1108,14 +1123,14 @@ ApplicationWindow {
     function openPersonalReportGame(entry, keepOverview) {
         if (gameController.whole_game_busy || gameController.katago_analysis_in_progress) {
             personalReport.openError = qsTr("Stop the current analysis before opening another game.")
-            return
+            return false
         }
-        if (!root.prepareStudyReplacement()) return
+        if (!root.prepareStudyReplacement()) return false
         if (!gameController.loadGame(root.personalProjectPath, entry.game_id)) {
             personalReport.openError = gameController.error_message
             root.cancelStudyReplacement()
             root.personalReportActive = true
-            return
+            return false
         }
         boardPane.clearMatchNavigation()
         boardPane.resetPatternSelection()
@@ -1129,10 +1144,10 @@ ApplicationWindow {
         if (entry.run_id && !gameController.openSavedAnalysisRun(entry.run_id)) {
             personalReport.openError = gameController.error_message
             root.personalReportActive = true
-            return
+            return false
         }
         root.personalReportActive = false
-        root.openWholeGameReview()
+        root.openWholeGameReview(true)
         root.reviewFromPersonalReport = true
         root.lastReportGameId = entry.game_id
         root.lastReportProject = root.personalProjectPath
@@ -1142,12 +1157,14 @@ ApplicationWindow {
             root.wholeGameReviewActive = false
             root.personalReportActive = true
         }
+        return true
     }
+
     PersonalReportPanel {
         id: personalReport
         visible: root.personalReportActive
-        x: wholeGameReview.x; y: wholeGameReview.y
-        width: wholeGameReview.width; height: wholeGameReview.height
+        x: mainSplitView.x; y: mainSplitView.y
+        width: mainSplitView.width; height: mainSplitView.height
         z: 1001
         projectPath: root.personalProjectPath
         executable: katagoSettings.executable
@@ -1164,14 +1181,7 @@ ApplicationWindow {
             root.personalReportActive = false
             root.wholeGameReviewActive = true
         }
-        onReportReady: {
-            if (!root.personalReportActive || !root.reportNeedsBoard) return
-            root.reportNeedsBoard = false
-            const entry = personalReport.defaultGame(
-                root.lastReportProject === root.personalProjectPath ? root.lastReportGameId : -1,
-                root.lastReportMove)
-            if (entry) root.openPersonalReportGame(entry, true)
-        }
+        onOpenHorrors: horrorsDialog.open()
         onCloseReport: { root.personalReportActive = false; root.showBrowserTab(1) }
         onBatchRequested: function(resume) {
             if (root.playingGame || katagoSetupDialog.busy
@@ -1196,7 +1206,8 @@ ApplicationWindow {
     onBrowserExpandedChanged: { wholeGameReviewActive = false; personalReportActive = false }
     onGameControllerChanged: { wholeGameReviewActive = false; personalReportActive = false }
 
-    function openWholeGameReview() {
+    function openWholeGameReview(keepSavedRun) {
+        root.reviewFromHorrors = false
         root.reviewFromPersonalReport = false
         wholeGameReview.positionOnly = false
         wholeGameReview.controller = gameController
@@ -1204,12 +1215,13 @@ ApplicationWindow {
         wholeGameReview.beginReview()
         // Viewing saved work does not depend on the currently selected engine.
         // Leave an active run alone; Start/resume retains strict compatibility.
-        if (!gameController.whole_game_busy && !gameController.katago_analysis_in_progress)
+        if (keepSavedRun !== true && !gameController.whole_game_busy && !gameController.katago_analysis_in_progress)
             wholeGameReview.openSavedAnalysis(true)
         root.wholeGameReviewActive = true
     }
 
     function openPositionReview() {
+        root.reviewFromHorrors = false
         root.reviewFromPersonalReport = false
         wholeGameReview.controller = gameController
         wholeGameReview.positionOnly = true
@@ -1238,7 +1250,7 @@ ApplicationWindow {
             : ""
         height: root.wholeGameReviewTarget.height
         z: 1000
-        returnText: root.reviewFromPersonalReport ? qsTr("Return to report card") : root.browserExpanded ? qsTr("Return to database") : qsTr("Return to Study")
+        returnText: root.reviewFromHorrors ? qsTr("Return to Chamber of Horrors") : root.reviewFromPersonalReport ? qsTr("Return to report card") : root.browserExpanded ? qsTr("Return to database") : qsTr("Return to Study")
         onPreviewPosition: function(position) {
             goBoard.previewMarkup = position === null ? null : (position.markup || [])
             if (position === null) { boardPane.applyLoadedPosition(); return }
@@ -1256,7 +1268,8 @@ ApplicationWindow {
         onLeaveReview: {
             if (root.reviewFromPersonalReport) root.lastReportMove = gameController.move_number
             root.wholeGameReviewActive = false
-            if (root.reviewFromPersonalReport) root.openPersonalReport()
+            if (root.reviewFromHorrors) { root.reviewFromHorrors = false; root.personalReportActive = true; horrorsDialog.returnToCollection() }
+            else if (root.reviewFromPersonalReport) root.openPersonalReport()
         }
         executable: katagoSettings.executable
         network: katagoSettings.model

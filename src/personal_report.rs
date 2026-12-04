@@ -31,9 +31,19 @@ pub fn build_selected(project: &Project, analysis_path: &Path, selected: &[i64])
 
 /// Zero selects all identified games. Explicit IDs take precedence over the limit.
 pub fn build_selected_with_limit(project: &Project, analysis_path: &Path, selected: &[i64], limit: usize) -> Result<Value> {
+    if project.player_directory()?.personal_player_id()?.is_none() {
+        return Ok(json!({"needs_names": true}));
+    }
+    let (evidence, total, identified) = saved_evidence(project, analysis_path, selected, limit)?;
+    summarise(&evidence, total, identified)
+}
+
+/// Shared saved personal-game evidence; no engine is started.
+pub(crate) fn saved_evidence(project: &Project, analysis_path: &Path, selected: &[i64], limit: usize)
+    -> Result<(Vec<(Value, Option<GameAnalysis>)>, i64, i64)> {
     let directory = project.player_directory()?;
     let Some(me) = directory.personal_player_id()? else {
-        return Ok(json!({"needs_names": true}));
+        return Ok((Vec::new(), 0, 0));
     };
     let db = Connection::open_with_flags(project.database_root().join("metadata.sqlite3"), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let total: i64 = db.query_row("SELECT COUNT(*) FROM games", [], |row| row.get(0))?;
@@ -74,11 +84,11 @@ pub fn build_selected_with_limit(project: &Project, analysis_path: &Path, select
         let game = catalogue.get(*game_id)?;
         let title = format!("{} — {}", game.black_player_display.as_deref().unwrap_or("Black"), game.white_player_display.as_deref().unwrap_or("White"));
         let metadata = json!({"game_id": game_id, "title": title, "date": game.game_date,
-            "colour": colour, "result": game.result});
+            "colour": colour, "result": game.result, "black_rank": game.black_rank, "white_rank": game.white_rank});
         let run = run_id.map(|id| store.as_ref().expect("saved ID requires store").load(&id)).transpose()?;
         evidence.push((metadata, run));
     }
-    summarise(&evidence, total, identified)
+    Ok((evidence, total, identified))
 }
 
 /// Shared by the live report and immutable snapshots. Never reloads a run.

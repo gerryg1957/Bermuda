@@ -93,3 +93,5 @@ pub mod personal_import;
 pub mod personal_report;
 
 pub mod personal_batch;
+
+pub mod horrors;

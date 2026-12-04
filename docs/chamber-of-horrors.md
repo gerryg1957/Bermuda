@@ -1,0 +1,36 @@
+# Chamber of Horrors
+
+Open **My games → Report card → Chamber of Horrors**. Choose All games, last 30/90 days or
+custom inclusive dates, then Update collection. Choose 1–200 positions,
+estimated points lost or win-chance drop, and optionally one position per game.
+Minimum loss (points) defaults to 3 and remembers your choice. It applies to both
+sort orders. A move exactly at the threshold qualifies. If fewer positions qualify,
+the collection shows fewer; it never fills the list with smaller losses.
+The threshold is your study preference, not a rank category.
+
+The collection uses the latest saved whole-game analysis for each canonical
+personal game. Only your moves with consecutive before/after estimates enter
+the list. Partial analyses contribute those assessed pairs; missing analysis
+is counted, never generated automatically. Visit budgets and engines may differ;
+each card shows saved visits, rules and komi. Losses are estimates, not verdicts.
+
+The board is immediately before the move: a red square marks your recorded
+move and A marks the first saved engine candidate. Both remain visible if
+they coincide. Pass and missing recommendations are stated in text.
+Investigate opens that saved run at the position, with the usual continuation,
+deeper-analysis and save-to-study controls. Return to Chamber of Horrors
+reopens the collection at your previous scroll position without rebuilding it.
+
+Reviewed is a personal flag, stored separately from the analyses in moyodb.ini.
+It is keyed by personal project path, canonical game ID and move number, so
+reanalysis keeps it. Uncheck Reviewed to undo it. Hide reviewed takes effect on
+Update collection and on reopening. Moving a project to a different path does
+not carry these markers automatically.
+
+Print / save PDF opens a generated HTML copy of the displayed collection in the
+browser; use its Print / Save as PDF control. It does not add a weekly snapshot.
+These exports remain in the personal project's cache/chamber-of-horrors folder.
+
+The Report card is a compact summary: scope, analysis coverage and loss-category bars.
+Individual decision lists live in Chamber of Horrors. About these figures and Games
+expand on demand; analysis settings and checkpoint details stay under Batch settings.

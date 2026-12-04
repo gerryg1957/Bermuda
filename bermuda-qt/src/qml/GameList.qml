@@ -1474,9 +1474,10 @@ Kirigami.AbstractCard {
         Button { text: qsTr("Professional games"); checkable: true; checked: mainTabs.currentIndex === 0; onClicked: root.libraryTabRequested(0) }
         Button { text: qsTr("My games"); checkable: true; checked: mainTabs.currentIndex === 1; onClicked: root.libraryTabRequested(1) }
     }
-    RowLayout {
+    Flow {
         visible: root.libraryNavigation && mainTabs.currentIndex === 1
         Layout.fillWidth: true
+        spacing: 8
         Button {
             text: qsTr("Add games…")
             enabled: root.importEnabled && !root.catalogueLoading
@@ -1489,10 +1490,14 @@ Kirigami.AbstractCard {
             onClicked: root.personalReportRequested()
         }
         Button {
-            text: qsTr("Manage names…")
-            visible: mainTabs.currentIndex === 1
+            text: qsTr("Options ▾")
             enabled: root.myGamesProjectLoaded && !root.catalogueLoading
-            onClicked: root.manageMyNamesRequested()
+            onClicked: myGamesOptions.open()
+            Menu {
+                id: myGamesOptions
+                y: parent.height
+                MenuItem { text: qsTr("Manage names…"); onTriggered: root.manageMyNamesRequested() }
+            }
         }
     }
     Label {

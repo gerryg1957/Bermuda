@@ -87,7 +87,7 @@ fn snapshot_trend_series(snapshot: &Snapshot) -> Result<Vec<Value>> {
     Ok(series)
 }
 
-fn valid_trend_date(date: &str) -> bool {
+pub(crate) fn valid_trend_date(date: &str) -> bool {
     let bytes = date.as_bytes();
     if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-'
         || !bytes.iter().enumerate().all(|(i, b)| i == 4 || i == 7 || b.is_ascii_digit()) { return false; }

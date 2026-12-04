@@ -6,6 +6,34 @@
 
 ## Latest workflow update
 
+4 December 2026: My games now has Add games, Report card and an Options menu
+containing Manage names. Report card opens a full-width Overview without
+automatically loading a game, with routes to Progress & reports and Chamber
+of Horrors. Returning from a chamber investigation preserves its filters,
+loaded collection and scroll position. Duplicate-date game records and the
+chamber's detailed control layout remain follow-ups.
+
+
+4 December 2026: Chamber of Horrors now has a remembered minimum estimated
+point-loss threshold (default 3), applied before ranking and the position limit.
+No filler positions are added when fewer qualify. Later: costly passages,
+showing stretches of accumulated estimated loss without claiming that score
+changes alone establish lost sente as their cause.
+
+
+4 December 2026: Chamber of Horrors is available beside Report card in My games.
+It reads the latest saved whole-game run per canonical personal game, ranks
+only the user's assessed moves by estimated points lost or win-chance drop,
+and offers all/30-day/90-day/custom periods, 1–200 positions, one per game,
+persistent Reviewed markers and Hide reviewed. Unknown dates appear only in
+All games. Cards show the pre-move board, played square and recommended A,
+date, ranks and saved settings. Investigate opens the exact saved run and move;
+Return to Chamber of Horrors restores the collection. Printable HTML provides
+browser Print / Save as PDF. No new engine analysis is started by the collection.
+Recurring themes and a hidden-answer quiz remain later work.
+Core selection and QML smoke tests pass; full desktop acceptance is pending.
+
+
 4 December 2026: Opening whole-game review automatically loads the latest saved
 run for the loaded game/line, regardless of current engine/configuration.
 Its saved settings remain visible. Active analyses are left alone, explicit
