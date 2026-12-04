@@ -165,7 +165,8 @@ ApplicationWindow {
         }
         function startBenchmark() {
             guidedTest = false
-            invalidate()
+            // A speed sample does not invalidate a successful setup test.
+            invalidate(true)
             if (!prepareConfig()) return
             workspaceGameController.releaseKataGo()
             josekiSearchController.releaseKataGo()
@@ -255,9 +256,9 @@ ApplicationWindow {
             return JSON.stringify([katagoExecutableField.text,
                                    katagoModelField.text, katagoConfigField.text])
         }
-        function invalidate() {
+        function invalidate(keepTestedSelection) {
             testGeneration++
-            testedSelection = ""
+            if (keepTestedSelection !== true) testedSelection = ""
             statusText = ""
             testElapsed = ""
         }
@@ -1201,6 +1202,10 @@ ApplicationWindow {
         wholeGameReview.controller = gameController
         wholeGameReview.komi = gameController.komi.length ? gameController.komi : "6.5"
         wholeGameReview.beginReview()
+        // Viewing saved work does not depend on the currently selected engine.
+        // Leave an active run alone; Start/resume retains strict compatibility.
+        if (!gameController.whole_game_busy && !gameController.katago_analysis_in_progress)
+            wholeGameReview.openSavedAnalysis(true)
         root.wholeGameReviewActive = true
     }
 

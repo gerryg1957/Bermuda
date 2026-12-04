@@ -123,12 +123,13 @@ Frame {
         const identity = gameIdentity, revision = contextRevision
         return controller ? JSON.parse(controller.reviewPlayerRanks()) : ({})
     }
+    readonly property string gameDate: playerRanks.date || (gameIdentity ? gameIdentity.reportDate || gameIdentity.date || "" : "")
     readonly property string rankedGameTitle: {
         if (!gameIdentity) return gameTitle
         const black = gameIdentity.black || "", white = gameIdentity.white || ""
         return [black + (playerRanks.black ? " · " + playerRanks.black : ""),
                 white + (playerRanks.white ? " · " + playerRanks.white : "")].filter(function(n) { return n.length }).join(" — ")
-            + (gameIdentity.reportDate ? " · " + gameIdentity.reportDate : "")
+            + (gameDate ? " · " + gameDate : "")
     }
     property int contextRevision: 0
     property string startError: ""
@@ -279,14 +280,16 @@ Frame {
         if (!ok) startError = controller.whole_game_status
         contextRevision++
     }
-    function openSavedAnalysis() {
+    function openSavedAnalysis(automatic) {
         clearOwnMove()
         endPreview()
         selectedCandidate = -1
         deeperRequested = false
         startError = ""
         if (!controller.openLatestSavedAnalysis(positionOnly)) {
-            startError = controller.error_message
+            const message = controller.error_message
+            // A game with no saved run is normal on first opening.
+            startError = automatic === true && message === "No saved analysis for this game and scope" ? "" : message
             return
         }
         contextRevision++

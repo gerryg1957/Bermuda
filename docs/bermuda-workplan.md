@@ -6,6 +6,21 @@
 
 ## Latest workflow update
 
+4 December 2026: Opening whole-game review automatically loads the latest saved
+run for the loaded game/line, regardless of current engine/configuration.
+Its saved settings remain visible. Active analyses are left alone, explicit
+report/snapshot selection is unchanged, and starting/resuming still uses strict
+run identity. Games without saved results open normally.
+
+4 December 2026: Review headings now include the loaded SGF/catalogue game date.
+A setup performance sample preserves an already passed setup test for unchanged
+paths; report game-limit preferences use moyodb.ini; the batch controls explain
+missing player names. --version and --help exit before Qt starts.
+Follow-up from Matt's testing: reuse the engine between related analyses,
+offer earlier results when engine/config identity changes, clarify batches that
+skip games analysed at other budgets, and ignore/clean empty interrupted runs.
+Also retain elapsed analysis time after completion. Chamber of Horrors follows.
+
 3 December 2026: My games catalogue searches now accept a case-insensitive part
 of a player or opponent name (no wildcard syntax required). Exact professional
 catalogue searches and identity assignment remain unchanged. Show all games

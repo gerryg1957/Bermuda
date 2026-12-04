@@ -74,7 +74,12 @@ Frame {
     signal openGame(var game)
     function refresh() { openError = ""; reportModel.refresh(projectPath) }
     background: Rectangle { color: panel.palette.base; border.color: panel.palette.mid }
-    Settings { id: reportPreferences; category: "PersonalReports"; property int gameLimit: 20 }
+    Settings {
+        id: reportPreferences
+        location: StandardPaths.writableLocation(StandardPaths.ConfigLocation) + "/moyodb.ini"
+        category: "PersonalReports"
+        property int gameLimit: 20
+    }
     PersonalReportModel {
         id: reportModel
         recent_game_limit: reportPreferences.gameLimit
@@ -174,6 +179,11 @@ Frame {
                     onClicked: batchSettings.visible = !batchSettings.visible
                 }
                 Button { text: qsTr("Show batch progress"); visible: panel.batchBusy; onClicked: batchProgress.open() }
+            }
+            Label {
+                Layout.fillWidth: true; wrapMode: Text.Wrap
+                visible: !panel.batchBusy && !reportModel.loading && panel.report.needs_names === true
+                text: qsTr("To analyse your games, first choose Manage my names below and tell Bermuda which player names are yours.")
             }
             Label {
                 Layout.fillWidth: true; wrapMode: Text.Wrap

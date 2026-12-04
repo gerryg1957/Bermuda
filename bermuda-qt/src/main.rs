@@ -18,6 +18,18 @@ use cxx_qt_lib_extras::QApplication;
 use std::env;
 
 fn main() {
+    // Handle informational arguments before initializing Qt or opening any data.
+    let version = option_env!("BERMUDA_PACKAGE_VERSION")
+        .unwrap_or(env!("CARGO_PKG_VERSION"));
+    let args: Vec<String> = env::args().skip(1).collect();
+    if args.iter().any(|arg| arg == "--version" || arg == "-V") {
+        println!("Bermuda {version}");
+        return;
+    }
+    if args.iter().any(|arg| arg == "--help" || arg == "-h") {
+        println!("Bermuda {version}\nGo database and study\n\nUsage: bermuda-qt [OPTIONS]\n\n  -V, --version  Print version and exit\n  -h, --help     Print help and exit");
+        return;
+    }
     #[cfg(target_os = "windows")]
     if let Some(result) = windows_check::run_if_requested() {
         if let Err(error) = result {
@@ -32,8 +44,6 @@ fn main() {
     let mut app = QApplication::new();
 
     if let Some(app) = app.as_mut() {
-        let version = option_env!("BERMUDA_PACKAGE_VERSION")
-            .unwrap_or(env!("CARGO_PKG_VERSION"));
         app.set_application_version(&QString::from(version));
     }
 

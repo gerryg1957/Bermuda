@@ -1187,21 +1187,21 @@ impl ffi::BermudaApp {
     }
 
     fn review_player_ranks(&self) -> QString {
-        let ranks = (|| -> Option<(Option<String>, Option<String>)> {
+        let ranks = (|| -> Option<(Option<String>, Option<String>, Option<String>)> {
             let document = self.rust().loaded_document.as_ref()?;
             if let Some(collection) = &document.study.collection {
                 let record = extract_main_variation(collection).ok()?;
-                return Some((record.metadata.black_rank, record.metadata.white_rank));
+                return Some((record.metadata.black_rank, record.metadata.white_rank, record.metadata.date));
             }
             if let StudyOrigin::ProjectGame { project_path, game_id } = &document.study.metadata.origin {
                 let project = ProjectManager::new().open(Path::new(project_path)).ok()?;
                 let game = project.catalogue().ok()?.get(*game_id).ok()?;
-                return Some((game.black_rank, game.white_rank));
+                return Some((game.black_rank, game.white_rank, game.game_date));
             }
             None
         })();
-        let (black, white) = ranks.unwrap_or_default();
-        QString::from(serde_json::json!({"black":black, "white":white}).to_string())
+        let (black, white, date) = ranks.unwrap_or_default();
+        QString::from(serde_json::json!({"black":black, "white":white, "date":date}).to_string())
     }
 
     fn load_game(mut self: Pin<&mut Self>, project_path: &QString, game_id: i64) -> bool {
