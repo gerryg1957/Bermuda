@@ -28,6 +28,7 @@ fn main() {
             .qml_file("src/qml/NavigationHome.qml")
             .qml_file("src/qml/PersonalReportPanel.qml")
             .qml_file("src/qml/HorrorsDialog.qml")
+            .qml_file("src/qml/MoveMapDialog.qml")
             .qml_file("src/qml/PersonalSnapshotsDialog.qml")
             .qml_file("src/qml/ReportTrends.qml")
             .qml_file("src/qml/LiveTrends.qml")
@@ -39,7 +40,7 @@ fn main() {
             .qml_file("src/qml/GoBoard.qml")
             .qml_file("src/qml/ReplyInfluenceAnalysis.qml"),
     )
-    .qrc_resources(["src/qml/assets/lgc-logo.png", "src/qml/FilePaths.js", "src/qml/SnapshotTrends.js", "src/qml/LiveTrends.js"])
+    .qrc_resources(["src/qml/assets/lgc-logo.png", "src/qml/FilePaths.js", "src/qml/SnapshotTrends.js", "src/qml/LiveTrends.js", "src/qml/MoveMap.js"])
     .include_dir("src")
     .file("src/app.rs")
     .file("src/database_operation_model.rs")

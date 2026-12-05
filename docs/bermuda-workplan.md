@@ -700,3 +700,17 @@ A private extracted copy avoids FUSE mounting in Flatpak; custom model/config
 choices remain unchanged. Test setup and Save are still required. Guided setup
 continues to verify and extract its pinned downloads. Custom preparation needs
 an interactive Flatpak check on the tester's installation before packaging.
+
+### Report card and trends — 5 December 2026
+
+- Live Trends moved from the reports dialog to a resizable Report card split view, stacked on narrow windows.
+- Summary bars combine all latest saved analysis settings for the selected games; Trends uses all My games with its own period controls.
+- Reports keeps weekly/saved report creation and saved comparisons.
+- Trend calculation tests and offscreen wide/narrow QML smoke checks passed with model stubs; full desktop acceptance remains on the development machine.
+
+### Experimental move map — 5 December 2026
+
+- Added distance-versus-loss quadrant view under Report card, using saved personal moves.
+- Adjustable thresholds and dates, selectable dots and return from board investigation.
+- Geometric distance is explicitly distinguished from strategic purpose; no conservative/optimistic classification is inferred.
+- Evaluate usefulness with real games before expanding the experiment.

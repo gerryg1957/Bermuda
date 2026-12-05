@@ -6,6 +6,7 @@ import "SnapshotTrends.js" as Axis
 
 ColumnLayout {
     id: view
+    property bool compact: false
     property var report: ({})
     property string errorMessage: ""
     property string weeklyAnchor: ""
@@ -20,7 +21,7 @@ ColumnLayout {
     }).concat(Live.allOption(report,from,to).map(function(g) {
         return Object.assign({},g,{label:qsTr("All")})
     }))
-    property string selectedAnalysisKey: ""
+    property string selectedAnalysisKey: "*"
     readonly property var selectedAnalysis: sets.find(function(s) { return s.key === selectedAnalysisKey }) || sets[0] || null
     readonly property var selectedKeys: selectedAnalysis ? selectedAnalysis.keys : []
     readonly property string groupingMode: ["each","week","month","games"][Math.max(0,grouping.currentIndex)]
@@ -46,18 +47,17 @@ ColumnLayout {
     }
     onPointsChanged: graph.requestPaint()
     Label {
-        visible: view.weeklyAnchor.length > 0 && view.groupingMode === "week"
+        visible: !view.compact && view.weeklyAnchor.length > 0 && view.groupingMode === "week"
         Layout.fillWidth: true; wrapMode: Text.Wrap
         text: qsTr("Seven-day periods starting %1, matching weekly reports. This graph uses current saved analysis; reports preserve the analysis available when created.").arg(view.weeklyAnchor)
     }
-    Label { text: qsTr("My progress · saved game analysis"); font.bold: true }
-    RowLayout {
-        Layout.fillWidth: true
+    Label { text: qsTr("Trends · all my games"); font.bold: true }
+    Flow {
+        Layout.fillWidth: true; spacing: 6
         ComboBox { id: period; model: [qsTr("1 month"),qsTr("3 months"),qsTr("6 months"),qsTr("1 year"),qsTr("All"),qsTr("Custom")]; currentIndex: 4 }
         ComboBox { id: grouping; objectName: "liveGrouping"; currentIndex: view.weeklyAnchor.length ? 1 : 0; model: [qsTr("Each game"),qsTr("Weekly"),qsTr("Monthly"),qsTr("Blocks of games")] }
         ComboBox { id: axisChoice; objectName: "liveAxis"; visible: grouping.currentIndex === 0; model: [qsTr("Game dates"),qsTr("Game order")] }
         SpinBox { id: blockSize; visible: grouping.currentIndex === 3; from:1; to:10000; value:20; editable:true }
-        Item { Layout.fillWidth: true }
         Button { text: qsTr("Refresh analysis"); onClicked: view.refreshRequested() }
     }
     RowLayout {
@@ -69,14 +69,16 @@ ColumnLayout {
     }
     RowLayout {
         Layout.fillWidth:true
-        ComboBox { id: metric; objectName: "liveMetric"; Layout.fillWidth:true; model:[qsTr("Below 1 point — higher is generally better"),qsTr("1–3 points"),qsTr("3–5 points"),qsTr("5+ points — lower is generally better"), qsTr("All categories")] }
+        ComboBox { id: metric; currentIndex: 4; objectName: "liveMetric"; Layout.fillWidth:true; Layout.minimumWidth: 0; model:[qsTr("Below 1 point — higher is generally better"),qsTr("1–3 points"),qsTr("3–5 points"),qsTr("5+ points — lower is generally better"), qsTr("All categories")] }
         ComboBox {
+            visible: !view.compact
             id:setChoice; objectName: "liveAnalysis"; Layout.fillWidth:true; model:view.sets; textRole:"label"
             currentIndex: view.selectedAnalysis ? view.sets.findIndex(function(s) { return s.key === view.selectedAnalysis.key }) : -1
             onActivated: view.selectedAnalysisKey = view.sets[currentIndex].key
         }
     }
     Label {
+        visible: !view.compact || trendDetails.checked
         text: view.selectedAnalysisKey === "*" ? qsTr("Uses the latest saved analysis for each game; no new KataGo run is needed.") : qsTr("Komi values are combined. Analysis depth, engine, network, configuration, rules and board size stay separate. Uses the latest saved analysis for each game; no new KataGo run is needed.")
         Layout.fillWidth:true; wrapMode:Text.Wrap
     }
@@ -107,7 +109,7 @@ ColumnLayout {
     }
     Canvas {
         id: graph
-        Layout.fillWidth: true; Layout.preferredHeight: 210; Layout.minimumHeight: 160
+        Layout.fillWidth: true; Layout.preferredHeight: view.compact ? 280 : 210; Layout.minimumHeight: 160
         onWidthChanged: requestPaint()
         onHeightChanged: requestPaint()
         onVisibleChanged: if (visible) requestPaint()
@@ -172,7 +174,9 @@ ColumnLayout {
             .arg(view.prepared.other || 0).arg(view.prepared.unassessed || 0).arg(view.prepared.undated || 0)
         Layout.fillWidth:true; wrapMode:Text.Wrap
     }
+    Button { id: trendDetails; text: qsTr("Trend details"); checkable: true; visible: view.compact }
     Label {
+        visible: !view.compact || trendDetails.checked
         text: (view.gameOrder ? qsTr("Games are equally spaced in date order; games on the same date use a stable order, not their unknown playing times.")
             : view.groupingMode === "each" ? qsTr("Points use game dates. Games on the same date can overlap; choose Game order to spread them out.")
             : qsTr("Weekly/monthly points mark the period start. Hollow circles mark the unfinished week; gaps have no assessed moves. Blocks end on their last game date."))
@@ -180,7 +184,9 @@ ColumnLayout {
         Layout.fillWidth:true; wrapMode:Text.Wrap
     }
     ScrollView {
-        Layout.fillWidth:true; Layout.fillHeight:true; contentWidth:availableWidth; clip:true
+        visible: !view.compact || trendDetails.checked
+        Layout.preferredHeight: view.compact ? 260 : -1
+        Layout.fillWidth:true; Layout.fillHeight: !view.compact; contentWidth:availableWidth; clip:true
         ColumnLayout {
             width: parent.width
             Repeater {

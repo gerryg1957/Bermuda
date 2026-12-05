@@ -45,7 +45,13 @@ Frame {
         catch (error) { return ({}) }
     }
     readonly property var groups: report.groups || []
-    readonly property var group: groups[settingsChoice.currentIndex] || ({})
+    readonly property var group: groups.reduce(function(total, g) {
+        total.decisions += g.decisions || 0
+        total.games += g.games || 0
+        total.analysed = total.analysed.concat(g.analysed || [])
+        for (let i = 0; i < 4; ++i) total.buckets[i] += (g.buckets || [0,0,0,0])[i]
+        return total
+    }, {decisions: 0, games: 0, buckets: [0,0,0,0], analysed: []})
     function contextText(d) {
         return qsTr("Your win estimate %1% → %2%")
             .arg((d.win_before * 100).toFixed(1)).arg((d.win_after * 100).toFixed(1))
@@ -69,11 +75,12 @@ Frame {
         return Object.assign({}, game, {move: examples.length ? examples[0].move : 1})
     }
     signal openHorrors()
+    signal openMoveMap()
     signal closeReport()
     signal manageNames()
     signal openDecision(var decision)
     signal openGame(var game)
-    function refresh() { openError = ""; reportModel.refresh(projectPath) }
+    function refresh() { openError = ""; reportModel.refresh(projectPath); snapshotsDialog.refreshAnalysis(projectPath) }
     background: Rectangle { color: panel.palette.base; border.color: panel.palette.mid }
     Settings {
         id: reportPreferences
@@ -119,11 +126,18 @@ Frame {
             Layout.fillWidth: true
             spacing: 8
             Button {
-                text: qsTr("Progress & reports…")
+                text: qsTr("Reports…")
                 enabled: !panel.batchBusy && !reportModel.loading
                 onClicked: snapshotsDialog.openForProject(panel.projectPath)
                 ToolTip.visible: hovered
-                ToolTip.text: qsTr("Trends, weekly reports and your saved reports.")
+                ToolTip.text: qsTr("Weekly reports, saved reports and comparisons.")
+            }
+            Button {
+                text: qsTr("Move map…")
+                enabled: !panel.batchBusy && !reportModel.loading
+                onClicked: panel.openMoveMap()
+                ToolTip.visible: hovered
+                ToolTip.text: qsTr("Experimental: distance from the recommendation versus estimated loss.")
             }
             Button {
                 text: qsTr("Chamber of Horrors…")
@@ -255,8 +269,16 @@ Frame {
             text: panel.openError || reportModel.error_message
             color: "#a42d30"; wrapMode: Text.Wrap; Layout.fillWidth: true
         }
-        ScrollView {
+        SplitView {
+            id: summarySplit
             Layout.fillWidth: true; Layout.fillHeight: true
+            orientation: width >= 1050 ? Qt.Horizontal : Qt.Vertical
+        ScrollView {
+            rightPadding: summarySplit.orientation === Qt.Horizontal ? 12 : 0
+            SplitView.preferredWidth: summarySplit.width / 2
+            SplitView.minimumWidth: summarySplit.orientation === Qt.Horizontal ? 400 : 0
+            SplitView.preferredHeight: 340
+            SplitView.minimumHeight: 180
             clip: true
             contentWidth: availableWidth
             ColumnLayout {
@@ -295,23 +317,14 @@ Frame {
                     text: qsTr("No saved whole-game analysis in this selection yet. Use Analyse pending games, or expand Games below.")
                     wrapMode: Text.Wrap; Layout.fillWidth: true
                 }
-                ComboBox {
-                    id: settingsChoice
-                    Layout.fillWidth: true
-                    visible: panel.groups.length > 1
-                    model: panel.groups.map(function(g, i) {
-                        return qsTr("Analysis set %1 · %2 games · %3 visits · %4 · komi %5")
-                            .arg(i+1).arg(g.games).arg(g.visits).arg(g.rules).arg(g.komi)
-                    })
-                }
                 ColumnLayout {
                     visible: panel.groups.length > 0
                     Layout.fillWidth: true
                     spacing: 8
                     Label { text: qsTr("Estimated cost of my moves"); font.pixelSize: 18; font.bold: true }
                     Label {
-                        text: qsTr("%1 of your moves assessed across %2 games · %3 visits")
-                            .arg(panel.group.decisions || 0).arg(panel.group.games || 0).arg(panel.group.visits || 0)
+                        text: qsTr("%1 of your moves assessed across %2 games")
+                            .arg(panel.group.decisions || 0).arg(panel.group.games || 0)
                         wrapMode: Text.Wrap; Layout.fillWidth: true
                     }
                     Repeater {
@@ -338,7 +351,7 @@ Frame {
                     }
                     Label {
                         visible: aboutFigures.checked
-                        text: qsTr("Estimated points lost per move. Below 1 includes estimated gains. Partial games contribute only assessed moves. These estimates are not a playing-strength grade. Different engine or analysis settings are kept in separate sets.")
+                        text: qsTr("Estimated points lost per move. Below 1 includes estimated gains. Partial games contribute only assessed moves. These estimates are not a playing-strength grade. Uses the latest saved whole-game analysis for each selected game, including different visit budgets and komi values.")
                         wrapMode: Text.Wrap; Layout.fillWidth: true
                     }
                 }
@@ -371,6 +384,22 @@ Frame {
                             onClicked: panel.openGame(modelData)
                         }
                     }
+                }
+            }
+        }
+            ScrollView {
+                leftPadding: summarySplit.orientation === Qt.Horizontal ? 12 : 0
+                SplitView.fillWidth: true; SplitView.fillHeight: true
+                SplitView.minimumWidth: summarySplit.orientation === Qt.Horizontal ? 400 : 0
+                SplitView.minimumHeight: 220
+                clip: true; contentWidth: availableWidth
+                LiveTrends {
+                    width: parent.width
+                    compact: true
+                    report: snapshotsDialog.liveReport
+                    errorMessage: snapshotsDialog.liveError
+                    weeklyAnchor: snapshotsDialog.archive.weekly_anchor || ""
+                    onRefreshRequested: snapshotsDialog.refreshAnalysis(panel.projectPath)
                 }
             }
         }

@@ -34,3 +34,10 @@ These exports remain in the personal project's cache/chamber-of-horrors folder.
 The Report card is a compact summary: scope, analysis coverage and loss-category bars.
 Individual decision lists live in Chamber of Horrors. About these figures and Games
 expand on demand; analysis settings and checkpoint details stay under Batch settings.
+
+Report card now places the summary bars beside live Trends, with a draggable
+divider; narrow windows stack them vertically. Bars combine the latest saved
+analysis across all settings for the selected games. Trends cover all My games
+with their own period selector and default to all analysis and all categories.
+Reports retains saved reports, weekly reports and saved comparisons; the live
+Trends tab has moved to Report card. No new engine run is started by either chart.

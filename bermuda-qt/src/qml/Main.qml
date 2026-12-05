@@ -1090,6 +1090,23 @@ ApplicationWindow {
         onRefreshStudies: studyLibraryDialog.refreshEntries()
     }
 
+    property bool reviewFromMoveMap: false
+    MoveMapDialog {
+        id: moveMapDialog
+        parent: Overlay.overlay
+        projectPath: root.personalProjectPath
+        onInvestigate: function(entry) {
+            if (gameController.whole_game_busy || gameController.katago_analysis_in_progress) {
+                navigationError = qsTr("Finish or pause the current analysis before investigating another game.")
+                return
+            }
+            if (root.openPersonalReportGame(entry)) {
+                root.reviewFromMoveMap = true
+                root.reviewFromPersonalReport = false
+                close()
+            } else navigationError = personalReport.openError
+        }
+    }
     property bool reviewFromHorrors: false
     HorrorsDialog {
         id: horrorsDialog
@@ -1182,6 +1199,7 @@ ApplicationWindow {
             root.wholeGameReviewActive = true
         }
         onOpenHorrors: horrorsDialog.open()
+        onOpenMoveMap: moveMapDialog.open()
         onCloseReport: { root.personalReportActive = false; root.showBrowserTab(1) }
         onBatchRequested: function(resume) {
             if (root.playingGame || katagoSetupDialog.busy
@@ -1207,6 +1225,7 @@ ApplicationWindow {
     onGameControllerChanged: { wholeGameReviewActive = false; personalReportActive = false }
 
     function openWholeGameReview(keepSavedRun) {
+        root.reviewFromMoveMap = false
         root.reviewFromHorrors = false
         root.reviewFromPersonalReport = false
         wholeGameReview.positionOnly = false
@@ -1221,6 +1240,7 @@ ApplicationWindow {
     }
 
     function openPositionReview() {
+        root.reviewFromMoveMap = false
         root.reviewFromHorrors = false
         root.reviewFromPersonalReport = false
         wholeGameReview.controller = gameController
@@ -1250,7 +1270,7 @@ ApplicationWindow {
             : ""
         height: root.wholeGameReviewTarget.height
         z: 1000
-        returnText: root.reviewFromHorrors ? qsTr("Return to Chamber of Horrors") : root.reviewFromPersonalReport ? qsTr("Return to report card") : root.browserExpanded ? qsTr("Return to database") : qsTr("Return to Study")
+        returnText: root.reviewFromMoveMap ? qsTr("Return to Move map") : root.reviewFromHorrors ? qsTr("Return to Chamber of Horrors") : root.reviewFromPersonalReport ? qsTr("Return to report card") : root.browserExpanded ? qsTr("Return to database") : qsTr("Return to Study")
         onPreviewPosition: function(position) {
             goBoard.previewMarkup = position === null ? null : (position.markup || [])
             if (position === null) { boardPane.applyLoadedPosition(); return }
@@ -1268,7 +1288,8 @@ ApplicationWindow {
         onLeaveReview: {
             if (root.reviewFromPersonalReport) root.lastReportMove = gameController.move_number
             root.wholeGameReviewActive = false
-            if (root.reviewFromHorrors) { root.reviewFromHorrors = false; root.personalReportActive = true; horrorsDialog.returnToCollection() }
+            if (root.reviewFromMoveMap) { root.reviewFromMoveMap = false; root.personalReportActive = true; moveMapDialog.returnToCollection() }
+            else if (root.reviewFromHorrors) { root.reviewFromHorrors = false; root.personalReportActive = true; horrorsDialog.returnToCollection() }
             else if (root.reviewFromPersonalReport) root.openPersonalReport()
         }
         executable: katagoSettings.executable

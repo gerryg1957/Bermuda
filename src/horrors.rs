@@ -206,6 +206,30 @@ mod tests {
         assert_eq!(build(&project,&path,&options)?["entries"].as_array().unwrap().len(),0);
         options.from="2026-02-30".into();
         assert!(build(&project,&path,&options).is_err());
+        // The experimental map includes low/negative-loss moves and reports missing candidates.
+        let empty_map = crate::move_map::build(&project, &path, "", "")?;
+        assert_eq!(empty_map["omitted"], 2);
+        assert_eq!(empty_map["entries"].as_array().unwrap().len(), 0);
+        let mut before = run.results[0].clone();
+        before.candidates = vec![crate::katago::AnalysisCandidate {
+            vertex: run.request.moves[0].vertex, visits:200, score_lead:0.0,
+            win_rate:0.7, principal_variation:vec![],
+        }];
+        let mut after = run.results[1].clone();
+        after.score_lead = 2.0; // Apparent gain must be retained, not filtered out.
+        let mut map_results = run.results.clone();
+        map_results[0] = before; map_results[1] = after;
+        run.run_id = "map".into(); run.provenance.created_at = 3;
+        run.results.clear(); run = store.restore(run)?;
+        for result in map_results {store.save_position(&run,&result)?;run.results.push(result);}
+        let map = crate::move_map::build(&project,&path,"", "")?;
+        assert_eq!(map["entries"].as_array().unwrap().len(),1);
+        assert_eq!(map["entries"][0]["distance"],0.0);
+        assert_eq!(map["entries"][0]["loss"],-2.0);
+        assert_eq!(map["entries"][0]["run_id"],"map");
+        assert_eq!(map["entries"][0]["candidate_gap"],0.0);
+        assert_eq!(crate::move_map::build(&project,&path,"2026-11-21", "")?["games"],0);
+        assert!(crate::move_map::build(&project,&path,"2026-02-30", "").is_err());
         assert!(html(&report).contains("Chamber of Horrors"));
         Ok(())
     }

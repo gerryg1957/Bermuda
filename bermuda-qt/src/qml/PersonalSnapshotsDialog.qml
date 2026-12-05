@@ -9,6 +9,10 @@ import org.bermuda.app
 Dialog {
     id: dialog
     property string projectPath: ""
+    readonly property var liveReport: parse(archiveModel.live_json, {})
+    readonly property string liveError: archiveModel.live_error
+    readonly property bool loadingAnalysis: archiveModel.busy
+    function refreshAnalysis(path) { projectPath = path; archiveModel.refresh(path) }
     property var games: []
     property var archive: ({groups: [], snapshots: []})
     property var selectedIds: []
@@ -163,7 +167,6 @@ Dialog {
             TabButton { text: qsTr("Reports library") }
             TabButton { text: qsTr("New report") }
             TabButton { text: qsTr("Choose games") }
-            TabButton { text: qsTr("Trends") }
             TabButton { text: qsTr("Saved comparisons") }
             TabButton { text: qsTr("Weekly reports") }
         }
@@ -180,7 +183,7 @@ Dialog {
             enabled: !archiveModel.busy
             ColumnLayout {
                 RowLayout {
-                    Button { text: qsTr("Create weekly reports…"); onClicked: tabs.currentIndex = 5 }
+                    Button { text: qsTr("Create weekly reports…"); onClicked: tabs.currentIndex = 4 }
                     Button { text: qsTr("New report…"); onClicked: tabs.currentIndex = dialog.savedGroups.length ? 1 : 2 }
                     Button { text: qsTr("New group of games…"); onClicked: tabs.currentIndex = 2 }
                     Button { text: qsTr("Refresh list"); onClicked: archiveModel.refresh(dialog.projectPath) }
@@ -363,12 +366,6 @@ Dialog {
                         archiveModel.createGroup(dialog.projectPath, groupName.text, JSON.stringify(dialog.selectedIds))
                     }
                 }
-            }
-            LiveTrends {
-                report: dialog.parse(archiveModel.live_json, {})
-                errorMessage: archiveModel.live_error
-                weeklyAnchor: dialog.archive.weekly_anchor || ""
-                onRefreshRequested: archiveModel.refresh(dialog.projectPath)
             }
             ReportTrends {
                 snapshots: dialog.archive.snapshots || []

@@ -19,6 +19,9 @@ mod ffi {
         #[qinvokable]
         fn refresh(self: Pin<&mut HorrorsModel>, project: &QString, options: &QString);
         #[qinvokable]
+        #[cxx_name = "refreshMap"]
+        fn refresh_map(self: Pin<&mut HorrorsModel>, project: &QString, from: &QString, to: &QString);
+        #[qinvokable]
         #[cxx_name = "exportReport"]
         fn export_report(self: Pin<&mut HorrorsModel>, project: &QString) -> QUrl;
     }
@@ -45,6 +48,28 @@ impl ffi::HorrorsModel {
                 let analysis = crate::app::katago_working_directory().map_err(anyhow::Error::msg)?.join("game-analysis.sqlite3");
                 let options = serde_json::from_str(&options)?;
                 bermuda::horrors::build(&project, &analysis, &options)
+            })();
+            let _ = thread.queue(move |mut model| {
+                model.as_mut().set_loading(false);
+                match result {
+                    Ok(report) => model.as_mut().set_report_json(QString::from(report.to_string())),
+                    Err(error) => model.as_mut().set_error_message(QString::from(format!("{error:#}"))),
+                }
+            });
+        });
+    }
+    fn refresh_map(mut self: Pin<&mut Self>, project: &QString, from: &QString, to: &QString) {
+        if self.rust().loading { return; }
+        self.as_mut().set_loading(true);
+        self.as_mut().set_error_message(QString::default());
+        self.as_mut().set_report_json(QString::from("{}"));
+        let (path, from, to) = (project.to_string(), from.to_string(), to.to_string());
+        let thread = self.qt_thread();
+        std::thread::spawn(move || {
+            let result = (|| -> anyhow::Result<_> {
+                let project = bermuda::project_manager::ProjectManager::new().open(Path::new(&path))?;
+                let analysis = crate::app::katago_working_directory().map_err(anyhow::Error::msg)?.join("game-analysis.sqlite3");
+                bermuda::move_map::build(&project, &analysis, &from, &to)
             })();
             let _ = thread.queue(move |mut model| {
                 model.as_mut().set_loading(false);

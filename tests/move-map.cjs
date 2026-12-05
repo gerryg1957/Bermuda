@@ -1,0 +1,10 @@
+const fs=require('fs'),vm=require('vm'),assert=require('node:assert/strict');
+const c={};vm.createContext(c);vm.runInContext(fs.readFileSync('bermuda-qt/src/qml/MoveMap.js','utf8'),c);
+assert.equal(c.fraction(0,89,true),0);assert.equal(c.fraction(89,89,true),1);
+assert.equal(c.fraction(-2,89,true),0);
+assert(c.fraction(3,89,true)>c.fraction(3,89,false));
+assert.deepEqual(Array.from(c.ticks(89,true)),[0,1,2,3,5,10,20,50]);
+const n=c.counts([{distance:0,loss:80},{distance:3,loss:3},{distance:4,loss:3},{distance:3,loss:-1},{distance:4,loss:2}],3,3);
+assert.equal(n.matched,1);assert.equal(n.compared,4);assert.deepEqual(Array.from(n.quadrants),[1,1,1,1]);
+assert.equal(c.counts([],3,3).compared,0);
+console.log('PASS: scale endpoints, zero/gains, compressed ticks and quadrant boundaries excluding exact matches');
