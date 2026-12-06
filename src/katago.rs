@@ -1,7 +1,7 @@
 use std::{
     collections::HashMap,
     ffi::OsStr,
-    io::{BufRead, BufReader, Write},
+    io::{BufRead, BufReader, Read, Write},
     path::PathBuf,
     process::{Child, ChildStdin, Command, Stdio},
     sync::{Arc, Mutex, mpsc::{self, Receiver, RecvTimeoutError}},
@@ -352,11 +352,61 @@ impl KataGoControl {
     }
 }
 
+/// The latest line an engine wrote to its standard error, for showing while
+/// Bermuda waits for it (a remote engine connecting, a GPU being tuned).
+#[derive(Clone, Default)]
+pub struct EngineMessages(Arc<Mutex<Option<String>>>);
+
+impl EngineMessages {
+    /// Lines longer than this are cut, to fit a status line.
+    const MAX_CHARS: usize = 160;
+
+    pub fn latest(&self) -> Option<String> {
+        self.0.lock().ok().and_then(|latest| latest.clone())
+    }
+
+    fn record(&self, line: &[u8]) {
+        let line = String::from_utf8_lossy(line);
+        let line = line.trim();
+        if line.is_empty() {
+            return;
+        }
+        let mut shown: String = line.chars().take(Self::MAX_CHARS).collect();
+        if line.chars().nth(Self::MAX_CHARS).is_some() {
+            shown.push('…');
+        }
+        if let Ok(mut latest) = self.0.lock() {
+            *latest = Some(shown);
+        }
+    }
+
+    /// Read an engine's standard error until it closes, always draining it so
+    /// that a chatty engine never blocks, keeping the latest line and passing
+    /// everything on to Bermuda's own standard error.
+    fn drain(&self, stderr: impl Read) {
+        let mut reader = BufReader::new(stderr);
+        let mut line = Vec::new();
+        loop {
+            line.clear();
+            match reader.read_until(b'\n', &mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {
+                    // Tests keep the engine's messages out of their output.
+                    #[cfg(not(test))]
+                    let _ = std::io::stderr().write_all(&line);
+                    self.record(&line);
+                }
+            }
+        }
+    }
+}
+
 pub struct KataGoProcess {
     child: Option<Child>,
     stdin: Arc<Mutex<Option<ChildStdin>>>,
     responses: Receiver<std::io::Result<String>>,
     reader: Option<JoinHandle<()>>,
+    messages: EngineMessages,
     /// A `query_version` has been sent and not yet answered.
     identify_pending: bool,
     /// An answer read while waiting for analysis, not yet collected.
@@ -376,7 +426,7 @@ impl KataGoProcess {
             .args(configuration.analysis_arguments())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
+            .stderr(Stdio::piped())
             .spawn()
             .with_context(|| {
                 format!(
@@ -394,6 +444,23 @@ impl KataGoProcess {
             .stdout
             .take()
             .expect("KataGo stdout was configured as piped");
+
+        let stderr = child
+            .stderr
+            .take()
+            .expect("KataGo stderr was configured as piped");
+
+        let messages = EngineMessages::default();
+        let message_reader = messages.clone();
+        if let Err(error) = std::thread::Builder::new()
+            .name("bermuda-katago-stderr".to_owned())
+            .spawn(move || message_reader.drain(stderr))
+        {
+            // An engine whose messages aren't read could block writing them.
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(error).context("starting the KataGo message reader");
+        }
 
         let (sender, responses) = mpsc::channel();
         let reader = match thread::Builder::new().name("bermuda-katago-output".into()).spawn(move || {
@@ -414,6 +481,7 @@ impl KataGoProcess {
             stdin: Arc::new(Mutex::new(Some(stdin))),
             responses,
             reader: Some(reader),
+            messages,
             identify_pending: false,
             identified: None,
         })
@@ -503,6 +571,11 @@ impl KataGoProcess {
         }
         self.identify_pending = false;
         Ok(Some(EngineVersion::from_reply(line)?))
+    }
+
+    /// The engine's latest standard-error line, updated as it writes.
+    pub fn messages(&self) -> EngineMessages {
+        self.messages.clone()
     }
 
     pub fn control(&self) -> KataGoControl {

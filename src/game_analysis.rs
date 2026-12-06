@@ -4,7 +4,10 @@ use anyhow::{Context, Result, bail};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use crate::{AnalysisRequest, AnalysisResult, AnalysisOutcome, Colour, EngineVersion, KataGoConfiguration, KataGoEngine, KataGoProcess, KataGoWorker, KataGoWorkerEvent};
+use crate::{AnalysisRequest, AnalysisResult, AnalysisOutcome, Colour, EngineVersion, EngineWait, KataGoConfiguration, KataGoEngine, KataGoProcess, KataGoWorker, KataGoWorkerEvent};
+
+/// Called while waiting for an engine, with what it is doing (`EngineWait`).
+pub type Waiting<'a> = &'a mut dyn FnMut(&str);
 
 const POLICY: u32 = 1;
 
@@ -176,20 +179,21 @@ fn file_digest(path: &Path, stop: &AtomicBool) -> Result<String> {
 /// Identify a whole-game run. A remote engine is started to ask for its
 /// identity, then closed: use `identify_run` to keep it for the analysis.
 pub fn prepare(request: AnalysisRequest, title: String, config: &KataGoConfiguration, stop: &AtomicBool) -> Result<GameAnalysis> {
-    Ok(identify_run(request, title, config, stop, None)?.0)
+    Ok(identify_run(request, title, config, stop, None, &mut |_| {})?.0)
 }
 
 /// Identify a run for one position; see `prepare`.
 pub fn prepare_position(request: AnalysisRequest, title: String, config: &KataGoConfiguration,
     stop: &AtomicBool, turn: u32) -> Result<GameAnalysis> {
-    Ok(identify_run(request, title, config, stop, Some(turn))?.0)
+    Ok(identify_run(request, title, config, stop, Some(turn), &mut |_| {})?.0)
 }
 
 /// Identify the run for a request and engine. A local engine is identified by
 /// its files, without starting it. A remote engine is known only by what it
-/// reports, so it is started and asked, and returned for the analysis to use.
+/// reports, so it is started and asked, and returned for the analysis to use;
+/// `waiting` hears what it is doing meanwhile.
 pub fn identify_run(request: AnalysisRequest, title: String, config: &KataGoConfiguration,
-    stop: &AtomicBool, focus_turn: Option<u32>) -> Result<(GameAnalysis, Option<StartedEngine>)> {
+    stop: &AtomicBool, focus_turn: Option<u32>, waiting: Waiting) -> Result<(GameAnalysis, Option<StartedEngine>)> {
     if request.max_visits == 0 || !request.komi.is_finite() { bail!("Invalid analysis settings"); }
     if focus_turn.is_some_and(|turn| turn as usize > request.moves.len()) { bail!("Invalid analysis position"); }
     let (provenance, engine) = match &config.engine {
@@ -204,7 +208,7 @@ pub fn identify_run(request: AnalysisRequest, title: String, config: &KataGoConf
         }, None),
         KataGoEngine::Remote { name } => {
             if name.trim().is_empty() { bail!("Give the remote engine a name"); }
-            let engine = StartedEngine::start(config, stop)?;
+            let engine = StartedEngine::start(config, stop, waiting)?;
             let identity = engine.version.identity.clone();
             let network = identity.as_ref().and_then(|i| i.get("network")).and_then(serde_json::Value::as_str)
                 .unwrap_or(name).to_owned();
@@ -252,16 +256,19 @@ pub struct StartedEngine {
 
 impl StartedEngine {
     /// Start the engine and wait for its answer to `query_version`.
-    pub fn start(config: &KataGoConfiguration, stop: &AtomicBool) -> Result<Self> {
-        Self::start_with_timeout(config, stop, IDENTIFY_TIMEOUT)
+    pub fn start(config: &KataGoConfiguration, stop: &AtomicBool, waiting: Waiting) -> Result<Self> {
+        Self::start_with_timeout(config, stop, IDENTIFY_TIMEOUT, waiting)
     }
 
     /// Pausing or giving up stops the engine at once (`KataGoProcess`'s Drop).
-    pub(crate) fn start_with_timeout(config: &KataGoConfiguration, stop: &AtomicBool, timeout: Duration) -> Result<Self> {
+    pub(crate) fn start_with_timeout(config: &KataGoConfiguration, stop: &AtomicBool, timeout: Duration,
+        waiting: Waiting) -> Result<Self> {
         let mut process = KataGoProcess::start(config)?;
         process.request_identity()?;
         let started = Instant::now();
+        let mut wait = EngineWait::new();
         loop {
+            if let Some(status) = wait.status(process.messages().latest()) { waiting(&status); }
             if stop.load(Ordering::Relaxed) {
                 bail!("Analysis paused while identifying the engine; start again to resume");
             }
@@ -494,10 +501,17 @@ fn candidate_from_reply(turn: u32, vertex: crate::katago::AnalysisVertex, result
 
 pub fn analyse_candidate(run_id: &str, turn: u32, vertex: crate::katago::AnalysisVertex,
     visits: u64, config: &KataGoConfiguration, store: &AnalysisStore, stop: &AtomicBool) -> Result<GameAnalysis> {
+    analyse_candidate_with(run_id, turn, vertex, visits, config, store, stop, &mut |_| {})
+}
+
+/// `analyse_candidate`, telling `waiting` what the engine is doing while it starts.
+#[allow(clippy::too_many_arguments)]
+pub fn analyse_candidate_with(run_id: &str, turn: u32, vertex: crate::katago::AnalysisVertex, visits: u64,
+    config: &KataGoConfiguration, store: &AnalysisStore, stop: &AtomicBool, waiting: Waiting) -> Result<GameAnalysis> {
     let mut run = store.load(run_id)?;
     let request = candidate_request(&run, turn, vertex, visits)?;
     // Refuse to silently mix results from a changed engine, network or configuration.
-    let (mut identified, engine) = identify_run(run.request.clone(), run.title.clone(), config, stop, run.focus_turn)?;
+    let (mut identified, engine) = identify_run(run.request.clone(), run.title.clone(), config, stop, run.focus_turn, waiting)?;
     if identified.run_id != run.run_id {
         if run.provenance.remote.is_some() && identified.provenance.remote.is_some() {
             bail!("The remote engine has changed since this analysis ({}). Reanalyse the game before deepening a candidate.",
@@ -506,10 +520,18 @@ pub fn analyse_candidate(run_id: &str, turn: u32, vertex: crate::katago::Analysi
         bail!("Engine, network or configuration changed. Reanalyse the game before deepening a candidate.");
     }
     if stop.load(Ordering::Relaxed) { bail!("Candidate analysis stopped; previous results retained"); }
-    let worker = match engine { Some(engine) => KataGoWorker::with_process(engine.process)?, None => KataGoWorker::start(config)? };
+    let mut wait = EngineWait::new();
+    let worker = match engine {
+        Some(engine) => {
+            wait.answered(engine.process.messages().latest());
+            KataGoWorker::with_process(engine.process)?
+        }
+        None => KataGoWorker::start(config)?,
+    };
     worker.submit_latest(request.clone())?;
     let started = Instant::now();
     let result = loop {
+        if let Some(status) = wait.status(worker.latest_message()) { waiting(&status); }
         if stop.load(Ordering::Relaxed) {
             worker.cancel_all()?;
             bail!("Candidate analysis stopped; previous results retained");
@@ -554,22 +576,29 @@ fn validate_result(request: &AnalysisRequest, turn: usize, result: &AnalysisResu
 /// exactly matching game history, settings, and file-content identities.
 pub fn analyse_game(run: GameAnalysis, config: &KataGoConfiguration, store: &AnalysisStore,
     stop: &AtomicBool, progress: impl FnMut(&GameAnalysis, &str) -> bool) -> Result<GameAnalysis> {
-    analyse_game_with(run, None, config, store, stop, progress)
+    analyse_game_with(run, None, config, store, stop, progress, &mut |_| {})
 }
 
 /// `analyse_game`, using `engine` if it is already started for `config`, as
 /// `identify_run` returns a remote engine. The engine is closed when done,
-/// and at once if the run is already complete.
+/// and at once if the run is already complete. `waiting` hears what the
+/// engine is doing while Bermuda waits for it.
 pub fn analyse_game_with(mut run: GameAnalysis, engine: Option<StartedEngine>, config: &KataGoConfiguration,
-    store: &AnalysisStore, stop: &AtomicBool, mut progress: impl FnMut(&GameAnalysis, &str) -> bool) -> Result<GameAnalysis> {
+    store: &AnalysisStore, stop: &AtomicBool, mut progress: impl FnMut(&GameAnalysis, &str) -> bool,
+    waiting: Waiting) -> Result<GameAnalysis> {
     run = store.restore(run)?;
     let mut pending = store.completed_ahead(&run)?;
     if !pending.is_empty() { store.checkpoint_reply(&mut run, &mut pending, None)?; }
     if !progress(&run, "Saved results loaded") || run.complete() || stop.load(Ordering::Relaxed) { return Ok(run); }
     // A separate process keeps interactive submit_latest/cancellation unchanged.
     // Engine thread and neural batch settings are still supplied by its config.
+    let mut wait = EngineWait::new();
     let mut engine = match engine {
-        Some(engine) => { store.record_version(&mut run, &engine.version)?; engine.process }
+        Some(engine) => {
+            store.record_version(&mut run, &engine.version)?;
+            wait.answered(engine.process.messages().latest());
+            engine.process
+        }
         None => { let mut process = KataGoProcess::start(config)?; process.request_identity()?; process }
     };
     let limit = if run.focus_turn.is_some() { 1 } else { 2 };
@@ -580,6 +609,7 @@ pub fn analyse_game_with(mut run: GameAnalysis, engine: Option<StartedEngine>, c
     let mut stopping_since = None;
     let mut notify_progress = true;
     loop {
+        if stopping_since.is_none() && let Some(status) = wait.status(engine.messages().latest()) { waiting(&status); }
         if (stop.load(Ordering::Relaxed) || !notify_progress) && stopping_since.is_none() {
             stopping_since = Some(Instant::now());
             for (turn, (request, _)) in &active {
@@ -627,6 +657,7 @@ pub fn analyse_game_with(mut run: GameAnalysis, engine: Option<StartedEngine>, c
                 validate_result(&run.request, turn, &result)?;
                 // KataGo can return a partial final reply after terminate.
                 if stopping_since.is_some() && result.visits < run.request.max_visits { continue; }
+                wait.answered(engine.messages().latest());
                 store.checkpoint_reply(&mut run, &mut pending, Some(result))?;
                 if notify_progress { notify_progress = progress(&run, "Analysing"); }
             }
@@ -1280,9 +1311,9 @@ for line in sys.stdin:
     fn remote_engine_that_never_answers_or_is_paused_is_closed() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let config = remote_fixture(temp.path(), "silent", "cloud", serde_json::Value::Null);
-        let error = StartedEngine::start_with_timeout(&config, &AtomicBool::new(false), Duration::from_secs(1)).err().unwrap();
+        let error = StartedEngine::start_with_timeout(&config, &AtomicBool::new(false), Duration::from_secs(1), &mut |_| {}).err().unwrap();
         assert!(error.to_string().contains("did not answer KataGo's version query"), "{error}");
-        let error = StartedEngine::start(&config, &AtomicBool::new(true)).err().unwrap();
+        let error = StartedEngine::start(&config, &AtomicBool::new(true), &mut |_| {}).err().unwrap();
         assert!(error.to_string().contains("paused while identifying"), "{error}");
         // Both engines are stopped; one paused at once may not have started its script.
         assert!((1..=2).contains(&engines_started(temp.path())));
@@ -1296,10 +1327,10 @@ for line in sys.stdin:
         let stop = AtomicBool::new(false);
         let store = AnalysisStore::open(&temp.path().join("analysis.sqlite3"))?;
         let analyse = |stop_after: Option<usize>| -> Result<GameAnalysis> {
-            let (run, engine) = identify_run(request.clone(), "Game".into(), &config, &stop, None)?;
+            let (run, engine) = identify_run(request.clone(), "Game".into(), &config, &stop, None, &mut |_| {})?;
             assert!(engine.is_some());
             analyse_game_with(run, engine, &config, &store, &stop, |r, _| {
-                if Some(r.results.len()) == stop_after { stop.store(true, Ordering::Relaxed); } true })
+                if Some(r.results.len()) == stop_after { stop.store(true, Ordering::Relaxed); } true }, &mut |_| {})
         };
         let partial = analyse(Some(1))?;
         // A second full reply may already have arrived when Pause is observed.
@@ -1308,21 +1339,21 @@ for line in sys.stdin:
         stop.store(false, Ordering::Relaxed);
         // Moving the program and a new server revision don't lose the saved positions.
         let config = remote_fixture(temp.path(), "forwarder-2", "cloud", reported("1.18.1", "net", "cfg", "f", "r2"));
-        let (run, engine) = identify_run(request.clone(), "Game".into(), &config, &stop, None)?;
-        let complete = analyse_game_with(run, engine, &config, &store, &stop, |_, _| true)?;
+        let (run, engine) = identify_run(request.clone(), "Game".into(), &config, &stop, None, &mut |_| {})?;
+        let complete = analyse_game_with(run, engine, &config, &store, &stop, |_, _| true, &mut |_| {})?;
         assert!(complete.complete() && complete.run_id == partial.run_id);
         assert_eq!(std::fs::read_to_string(temp.path().join("requests.txt"))?, "0\n1\n2\n");
         assert_eq!(engines_started(temp.path()), 2);
         // Complete: the engine is started to identify the run, then closed unused.
-        let (run, engine) = identify_run(request.clone(), "Game".into(), &config, &stop, None)?;
-        assert!(analyse_game_with(run, engine, &config, &store, &stop, |_, _| true)?.complete());
+        let (run, engine) = identify_run(request.clone(), "Game".into(), &config, &stop, None, &mut |_| {})?;
+        assert!(analyse_game_with(run, engine, &config, &store, &stop, |_, _| true, &mut |_| {})?.complete());
         assert_eq!(engines_started(temp.path()), 3);
         assert_eq!(std::fs::read_to_string(temp.path().join("requests.txt"))?, "0\n1\n2\n");
         // A changed network starts a new run; the earlier one is kept.
         set_answer(temp.path(), reported("1.18.1", "other", "cfg", "f", "r2"));
-        let (run, engine) = identify_run(request.clone(), "Game".into(), &config, &stop, None)?;
+        let (run, engine) = identify_run(request.clone(), "Game".into(), &config, &stop, None, &mut |_| {})?;
         assert_ne!(run.run_id, partial.run_id);
-        assert!(analyse_game_with(run, engine, &config, &store, &stop, |_, _| true)?.complete());
+        assert!(analyse_game_with(run, engine, &config, &store, &stop, |_, _| true, &mut |_| {})?.complete());
         assert!(store.load(&partial.run_id)?.complete());
         Ok(())
     }
@@ -1333,8 +1364,8 @@ for line in sys.stdin:
         let config = remote_fixture(temp.path(), "forwarder", "cloud", reported("1.18.1", "net", "cfg", "f", "r1"));
         let stop = AtomicBool::new(false);
         let store = AnalysisStore::open(&temp.path().join("analysis.sqlite3"))?;
-        let (run, engine) = identify_run(request.clone(), "Game".into(), &config, &stop, Some(1))?;
-        let run = analyse_game_with(run, engine, &config, &store, &stop, |_, _| true)?;
+        let (run, engine) = identify_run(request.clone(), "Game".into(), &config, &stop, Some(1), &mut |_| {})?;
+        let run = analyse_game_with(run, engine, &config, &store, &stop, |_, _| true, &mut |_| {})?;
         let refined = analyse_candidate(&run.run_id, 1, AnalysisVertex::Pass, 100, &config, &store, &stop)?;
         assert_eq!(refined.refinements[0].candidate.visits, 100);
         assert!(refined.refinements[0].provenance.remote.is_some());

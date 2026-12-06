@@ -48,11 +48,11 @@ pub use canonical::{canonical_hash, canonical_hash_hex};
 pub use game::{GameRecord, Metadata, SetupStone, extract_main_variation};
 pub use katago::{
     AnalysisCandidate, AnalysisMove, AnalysisOutcome, AnalysisPoint, AnalysisPosition,
-    AnalysisRequest, AnalysisResult, AnalysisStone, AnalysisVertex, EngineVersion,
+    AnalysisRequest, AnalysisResult, AnalysisStone, AnalysisVertex, EngineMessages, EngineVersion,
     KataGoConfiguration, KataGoControl, KataGoEngine, KataGoProcess, analysis_position_from_states,
     parse_analysis_response,
 };
-pub use katago_worker::{KataGoWorker, KataGoWorkerEvent};
+pub use katago_worker::{EngineWait, KataGoWorker, KataGoWorkerEvent};
 pub use move_file::{read_move_file, write_move_file};
 pub use occurrence_context::{
     LOCAL_ACTIVITY_MAX_DISTANCE, LocalActivity, NearbyMove, measure_local_activity,

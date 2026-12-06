@@ -298,6 +298,13 @@ Such failures should not damage the professional or personal databases.
 
 Useful diagnostics should be logged.
 
+Implemented: the engine's standard error is always read, so that a chatty
+engine cannot block, and passed on to Bermuda's own standard error. Its latest
+line is shown with the time waited while Bermuda waits for the engine to
+start, and later only when the engine has said something new during an
+unusually long wait (`EngineWait`), so an ordinary long search keeps its
+progress display.
+
 ## Relationship with the personal corpus
 
 The principal automated flow is:

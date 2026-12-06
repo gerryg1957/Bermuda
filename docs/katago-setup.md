@@ -127,6 +127,9 @@ The test analyses an empty 19×19 board with Black to play, Japanese rules, komi
 including startup. This confirms communication and model compatibility; it is
 not a speed benchmark or playing-strength measurement. On success it also shows
 the KataGo version the engine reports, and for a remote engine, its network.
+While a test or an analysis waits for the engine to start, Bermuda shows the
+engine's latest message and the time waited, for example while a remote
+engine connects or a GPU engine tunes itself on first use.
 
 ## Release validation
 

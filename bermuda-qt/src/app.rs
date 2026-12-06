@@ -16,7 +16,7 @@ use std::{
 
 use bermuda::{
     AnalysisOutcome, AnalysisRequest, AnalysisResult, AnalysisVertex, Board, Collection, Colour,
-    EngineVersion, GameRecord, KataGoConfiguration, KataGoWorker as CoreKataGoWorker,
+    EngineVersion, EngineWait, GameRecord, KataGoConfiguration, KataGoWorker as CoreKataGoWorker,
     KataGoWorkerEvent, Metadata, Move, Node, PositionOccurrence, PositionState, SetupStone,
     StudyAnnotationKind, StudyDocumentMetadata, StudyMarkupKind, StudyOrigin, StudySourceLocation,
     StudyTree, analysis_position_from_states, build_study_tree, extract_main_variation,
@@ -78,6 +78,7 @@ mod ffi {
         #[qproperty(QString, katago_analysis_text)]
         #[qproperty(i32, katago_analysis_visits)]
         #[qproperty(QString, katago_engine_json)]
+        #[qproperty(QString, katago_engine_status)]
         #[qproperty(QString, katago_candidate_points_json)]
         type BermudaApp = super::BermudaAppRust;
 
@@ -613,6 +614,7 @@ pub struct BermudaAppRust {
     katago_analysis_text: QString,
     katago_analysis_visits: i32,
     katago_engine_json: QString,
+    katago_engine_status: QString,
     katago_candidate_points_json: QString,
 
     loaded_document: Option<LoadedDocument>,
@@ -659,6 +661,7 @@ impl Default for BermudaAppRust {
             katago_analysis_text: QString::default(),
             katago_analysis_visits: 0,
             katago_engine_json: QString::default(),
+            katago_engine_status: QString::default(),
             katago_candidate_points_json: QString::from("[]"),
 
             loaded_document: None,
@@ -704,6 +707,7 @@ fn queue_katago_completion(
             }
 
             app.as_mut().set_katago_analysis_in_progress(false);
+            app.as_mut().set_katago_engine_status(QString::default());
 
             match completion {
                 Ok(presentation) => {
@@ -750,6 +754,8 @@ fn start_katago_worker(qt_thread: cxx_qt::CxxQtThread<ffi::BermudaApp>) -> KataG
         let mut latest: Option<KataGoLatestRequest> = None;
         // What the current engine process reported for `query_version`.
         let mut engine_version: Option<EngineVersion> = None;
+        // What the engine is doing while the newest request waits for it.
+        let mut wait = EngineWait::new();
 
         loop {
             match receiver.recv_timeout(Duration::from_millis(10)) {
@@ -797,6 +803,7 @@ fn start_katago_worker(qt_thread: cxx_qt::CxxQtThread<ffi::BermudaApp>) -> KataG
                         }
 
                         engine_version = None;
+                        wait = EngineWait::new();
 
                         match CoreKataGoWorker::start(&configuration) {
                             Ok(worker) => {
@@ -815,6 +822,9 @@ fn start_katago_worker(qt_thread: cxx_qt::CxxQtThread<ffi::BermudaApp>) -> KataG
                                 continue;
                             }
                         }
+                    } else if let Some((_, worker)) = core_worker.as_ref() {
+                        // The engine is already running: time this request afresh.
+                        wait.answered(worker.latest_message());
                     }
 
                     latest = Some(KataGoLatestRequest {
@@ -909,6 +919,10 @@ fn start_katago_worker(qt_thread: cxx_qt::CxxQtThread<ffi::BermudaApp>) -> KataG
 
                         latest = None;
 
+                        if let Some((_, worker)) = core_worker.as_ref() {
+                            wait.answered(worker.latest_message());
+                        }
+
                         let completion = match outcome {
                             AnalysisOutcome::Complete(analysis) => {
                                 if analysis.current_player != expected_player {
@@ -980,6 +994,19 @@ fn start_katago_worker(qt_thread: cxx_qt::CxxQtThread<ffi::BermudaApp>) -> KataG
                         }
                     }
                 }
+            }
+
+            if let (Some(current), Some((_, worker))) = (latest.as_ref(), core_worker.as_ref())
+                && let Some(status) = wait.status(worker.latest_message())
+            {
+                let analysis_id = current.analysis_id;
+                qt_thread
+                    .queue(move |mut app| {
+                        if app.rust().katago_analysis_id == analysis_id {
+                            app.as_mut().set_katago_engine_status(QString::from(status));
+                        }
+                    })
+                    .ok();
             }
         }
 
@@ -2929,7 +2956,8 @@ impl ffi::BermudaApp {
         std::thread::spawn(move || {
             let result = (|| -> anyhow::Result<_> {
                 let store = bermuda::game_analysis::AnalysisStore::open(&path)?;
-                bermuda::game_analysis::analyse_candidate(&run_id, turn as u32, vertex, visits as u64, &config, &store, &stop)
+                bermuda::game_analysis::analyse_candidate_with(&run_id, turn as u32, vertex, visits as u64,
+                    &config, &store, &stop, &mut |status| show_engine_wait(&qt_thread, &stop, status))
             })();
             let _ = qt_thread.queue(move |mut app| {
                 app.as_mut().set_candidate_analysis_busy(false);
@@ -3057,7 +3085,8 @@ impl ffi::BermudaApp {
             let mut initial_count = None;
             let result = (|| -> anyhow::Result<_> {
                 // A remote engine is started to identify the run, then analyses it.
-                let (run, engine) = bermuda::game_analysis::identify_run(request, title, &configuration, &stop, focus_turn)?;
+                let mut waiting = |status: &str| show_engine_wait(&qt_thread, &stop, status);
+                let (run, engine) = bermuda::game_analysis::identify_run(request, title, &configuration, &stop, focus_turn, &mut waiting)?;
                 let store = bermuda::game_analysis::AnalysisStore::open(&path)?;
                 bermuda::game_analysis::analyse_game_with(run, engine, &configuration, &store, &stop, |run, _| {
                     let initial = *initial_count.get_or_insert(run.results.len());
@@ -3071,7 +3100,7 @@ impl ffi::BermudaApp {
                         app.as_mut().set_whole_game_report(QString::from(report));
                         app.as_mut().set_whole_game_status(QString::from(status));
                     }).is_ok()
-                })
+                }, &mut waiting)
             })();
             let _ = qt_thread.queue(move |mut app| {
                 app.as_mut().set_whole_game_busy(false);
@@ -3108,6 +3137,7 @@ impl ffi::BermudaApp {
 
         self.as_mut().set_katago_analysis_text(QString::default());
         self.as_mut().set_katago_engine_json(QString::default());
+        self.as_mut().set_katago_engine_status(QString::default());
         self.as_mut()
             .set_katago_candidate_points_json(QString::from("[]"));
 
@@ -6835,8 +6865,18 @@ for line in sys.stdin:
         };
         let stop = AtomicBool::new(false);
         let store = AnalysisStore::open(&temp.path().join("analysis.sqlite3")).unwrap();
-        let (run, engine) = identify_run(request, "Game".into(), &config, &stop, Some(1)).unwrap();
-        let run = analyse_game_with(run, engine, &config, &store, &stop, |_, _| true).unwrap();
+        let (run, engine) =
+            identify_run(request, "Game".into(), &config, &stop, Some(1), &mut |_| {}).unwrap();
+        let run = analyse_game_with(
+            run,
+            engine,
+            &config,
+            &store,
+            &stop,
+            |_, _| true,
+            &mut |_| {},
+        )
+        .unwrap();
         assert!(run.complete());
 
         // Why not this, with the remote engine selected (its program has moved).
@@ -6971,6 +7011,20 @@ pub(crate) fn candidate_configuration(
             )
         },
     )
+}
+
+/// Show what the engine is doing while a review waits for it, unless pausing.
+fn show_engine_wait(
+    qt_thread: &cxx_qt::CxxQtThread<ffi::BermudaApp>,
+    stop: &AtomicBool,
+    status: &str,
+) {
+    if stop.load(Ordering::Relaxed) {
+        return;
+    }
+    let status = status.to_owned();
+    let _ =
+        qt_thread.queue(move |mut app| app.as_mut().set_whole_game_status(QString::from(status)));
 }
 
 pub(crate) fn review_configuration(selection: &KataGoSelection) -> Result<KataGoConfiguration, String> {

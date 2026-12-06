@@ -112,8 +112,10 @@ pub fn configuration(batch: &Batch, working: &Path, current: Option<&KataGoConfi
 
 /// The queue advances only after the last position is saved. Replaying a queue
 /// checkpoint after a crash simply restores the already-complete analysis run.
+/// `waiting` hears (game index, games, what the engine is doing) while it is slow.
 pub fn run(project: &Project, mut batch: Batch, analysis: &Path, config: &KataGoConfiguration,
-    stop: &AtomicBool, mut progress: impl FnMut(usize, usize, &GameAnalysis) -> bool) -> Result<Batch> {
+    stop: &AtomicBool, mut progress: impl FnMut(usize, usize, &GameAnalysis) -> bool,
+    mut waiting: impl FnMut(usize, usize, &str)) -> Result<Batch> {
     if batch.completed == batch.jobs.len() { return Ok(batch); }
     let remote = config.remote_name().is_some();
     if !remote {
@@ -127,9 +129,10 @@ pub fn run(project: &Project, mut batch: Batch, analysis: &Path, config: &KataGo
         let index = batch.completed;
         let total = batch.jobs.len();
         let job = &batch.jobs[index];
+        let mut waiting = |status: &str| waiting(index, total, status);
         // A remote engine is identified afresh for each game: it may have changed.
         let engine = if remote {
-            let (checked, engine) = game_analysis::identify_run(job.request.clone(), job.title.clone(), config, stop, job.focus_turn)?;
+            let (checked, engine) = game_analysis::identify_run(job.request.clone(), job.title.clone(), config, stop, job.focus_turn, &mut waiting)?;
             ensure!(checked.run_id == job.run_id,
                 "The remote engine has changed since this queue was created ({}). Clear the queue to continue with the new engine; saved analysis is kept.",
                 job.provenance.engine_change(&checked.provenance));
@@ -140,7 +143,7 @@ pub fn run(project: &Project, mut batch: Batch, analysis: &Path, config: &KataGo
                 let keep_going = progress(index, total, run);
                 if !keep_going { stop.store(true, Ordering::Relaxed); }
                 keep_going
-            })?;
+            }, &mut waiting)?;
         if !finished.complete() { break; }
         batch.completed += 1;
         save(project, &batch)?;
@@ -201,12 +204,12 @@ mod tests {
         let paused = run(&project, load(&project)?.unwrap(), &analysis, &config, &stop, |_,_,r| {
             assert_eq!(r.results.len(), 1);
             false
-        })?;
+        }, |_,_,_| {})?;
         assert_eq!(paused.completed, 0);
         assert_eq!(load(&project)?.unwrap().completed, 0);
         stop.store(false, Ordering::Relaxed);
         std::fs::write(&network, "changed")?;
-        assert!(run(&project, paused.clone(), &analysis, &config, &stop, |_,_,_| true).is_err());
+        assert!(run(&project, paused.clone(), &analysis, &config, &stop, |_,_,_| true, |_,_,_| {}).is_err());
         assert_eq!(store.load(&first.run_id)?.results.len(), 1);
         std::fs::write(&network, "fixture")?;
         // Simulate a crash after position commits but before the queue advances.
@@ -218,7 +221,7 @@ mod tests {
                 saved.results.push(next);
             }
         }
-        let complete = run(&project, load(&project)?.unwrap(), &analysis, &config, &stop, |_,_,_| true)?;
+        let complete = run(&project, load(&project)?.unwrap(), &analysis, &config, &stop, |_,_,_| true, |_,_,_| {})?;
         assert_eq!(complete.completed, 2);
         assert_eq!(summary(&project)?["remaining"], 0);
         clear(&project)?;
@@ -259,7 +262,7 @@ mod tests {
         let moved = remote_fixture(temp.path(), "moved-forwarder", "cloud", reported("1.18.1", "net", "cfg", "f2", "r2"));
         assert_eq!(configuration(&batch, temp.path(), Some(&moved))?, moved);
         // Pause during the first game, then resume with the moved program.
-        let paused = run(&project, batch, &analysis, &moved, &stop, |_, _, r| r.results.is_empty())?;
+        let paused = run(&project, batch, &analysis, &moved, &stop, |_, _, r| r.results.is_empty(), |_, _, _| {})?;
         assert_eq!(paused.completed, 0);
         let store = AnalysisStore::open(&analysis)?;
         // A second full reply may already have arrived when Pause is observed.
@@ -268,11 +271,11 @@ mod tests {
         stop.store(false, Ordering::Relaxed);
         // A different network is refused, and the saved position is kept.
         set_answer(temp.path(), reported("1.18.1", "other", "cfg", "f2", "r2"));
-        let error = run(&project, paused.clone(), &analysis, &moved, &stop, |_, _, _| true).err().unwrap();
+        let error = run(&project, paused.clone(), &analysis, &moved, &stop, |_, _, _| true, |_, _, _| {}).err().unwrap();
         assert_eq!(error.to_string(), "The remote engine has changed since this queue was created (network kata1-b18: SHA-256 net… → other…). Clear the queue to continue with the new engine; saved analysis is kept.");
         assert_eq!(store.load(&paused.jobs[0].run_id)?.results.len(), saved);
         set_answer(temp.path(), reported("1.18.1", "net", "cfg", "f2", "r2"));
-        let complete = run(&project, paused, &analysis, &moved, &stop, |_, _, _| true)?;
+        let complete = run(&project, paused, &analysis, &moved, &stop, |_, _, _| true, |_, _, _| {})?;
         assert_eq!(complete.completed, 2);
         assert!(complete.jobs.iter().all(|job| store.load(&job.run_id).unwrap().complete()));
         Ok(())

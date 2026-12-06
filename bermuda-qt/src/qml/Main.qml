@@ -763,6 +763,13 @@ ApplicationWindow {
                     visible: text.length > 0
                 }
                 Label {
+                    // What the engine is saying while the test waits for it.
+                    Layout.fillWidth: true
+                    wrapMode: Text.WrapAnywhere
+                    text: katagoSetupController.katago_engine_status
+                    visible: katagoSetupDialog.testPending && text.length > 0
+                }
+                Label {
                     Layout.fillWidth: true
                     visible: katagoSetupDialog.testedSelection.length > 0
                              && katagoSetupDialog.testedSelection === katagoSetupDialog.selectionKey()

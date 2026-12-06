@@ -202,6 +202,13 @@ impl ffi::PersonalReportModel {
                             .map(|stop| stop.load(Ordering::Relaxed)).unwrap_or(false);
                         if !pausing { model.as_mut().set_batch_status(QString::from(status)); }
                     }).is_ok()
+                }, |index, total, engine| {
+                    let status = format!("Game {} of {} · {engine}", index + 1, total);
+                    let _ = thread.queue(move |mut model| {
+                        let pausing = model.rust().stop.as_ref()
+                            .map(|stop| stop.load(Ordering::Relaxed)).unwrap_or(false);
+                        if !pausing { model.as_mut().set_batch_status(QString::from(status)); }
+                    });
                 })
             })();
             let _ = thread.queue(move |mut model| {
