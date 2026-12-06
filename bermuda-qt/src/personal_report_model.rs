@@ -165,7 +165,7 @@ impl ffi::PersonalReportModel {
                     bermuda::personal_batch::create_selected_with_limit(&project, &analysis, config.as_ref().unwrap(),
                         visits as u64, &rules, fallback, &stop, &selected, limit)?
                 };
-                let config = bermuda::personal_batch::configuration(&batch, &working)?;
+                let config = bermuda::personal_batch::configuration(&batch, &working, config.as_ref())?;
                 let mut timing = None;
                 bermuda::personal_batch::run(&project, batch, &analysis, &config, &stop, |index,total,run| {
                     let now = std::time::Instant::now();

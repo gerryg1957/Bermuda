@@ -93,6 +93,12 @@ impl KataGoWorker {
     pub fn start(configuration: &KataGoConfiguration) -> Result<Self> {
         let mut process = KataGoProcess::start(configuration)?;
         process.request_identity()?;
+        Self::with_process(process)
+    }
+
+    /// Run analysis on an engine that is already started, such as one
+    /// identified before deciding what to analyse.
+    pub fn with_process(process: KataGoProcess) -> Result<Self> {
         let control = process.control();
 
         let state = Arc::new((Mutex::new(WorkerState::default()), Condvar::new()));
@@ -428,15 +434,12 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn reports_the_engine_version_before_the_first_analysis() -> Result<()> {
-        use std::{
-            os::unix::fs::PermissionsExt,
-            time::{Duration, Instant},
-        };
+        use std::time::{Duration, Instant};
 
         let directory = tempfile::tempdir()?;
-        let executable = directory.path().join("engine");
-        std::fs::write(
-            &executable,
+        let executable = crate::katago::fake_engine::install(
+            directory.path(),
+            "engine",
             r#"#!/usr/bin/env python3
 import sys,json
 for line in sys.stdin:
@@ -447,8 +450,7 @@ for line in sys.stdin:
  if r.get('action'): continue
  print(json.dumps({'id':r['id'],'turnNumber':0,'isDuringSearch':False,'rootInfo':{'currentPlayer':'B','visits':10,'scoreLead':1,'winrate':0.5},'moveInfos':[{'move':'pass','visits':10,'scoreLead':1,'winrate':0.5,'pv':['pass']}]}),flush=True)
 "#,
-        )?;
-        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755))?;
+        );
         let configuration =
             KataGoConfiguration::new(&executable, "model", "config", directory.path());
 

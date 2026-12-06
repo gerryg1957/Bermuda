@@ -6,9 +6,10 @@ use serde_json::{Value, json};
 use crate::{Colour, analysis_position_from_states, game_analysis::{AnalysisStore, GameAnalysis}, project::Project};
 
 pub(crate) fn settings_key(run: &GameAnalysis) -> Result<String> {
+    // Local engines give their file hashes here, exactly as before.
+    let (engine, network, config) = run.provenance.identity();
     Ok(serde_json::to_string(&(
-        run.provenance.policy, &run.provenance.engine_sha256,
-        &run.provenance.network_sha256, &run.provenance.config_sha256,
+        run.provenance.policy, &engine, &network, &config,
         &run.provenance.score_perspective, run.request.max_visits,
         &run.request.rules, run.request.komi, run.request.board_size,
     ))?)
@@ -272,6 +273,12 @@ mod tests {
         let mut other_settings = run.clone();
         other_settings.request.max_visits = 100;
         assert_ne!(settings_key(&run)?, settings_key(&other_settings)?);
+        // Saved reports group local runs by this key: it must not change.
+        assert_eq!(settings_key(&run)?, r#"[1,"engine","network","config","Black",10,"japanese",6.5,19]"#);
+        let mut remote = run.clone();
+        remote.provenance.katago_version = Some("1.18.1".into());
+        remote.provenance.remote = Some(crate::game_analysis::RemoteEngine { name: "cloud".into(), identity: None });
+        assert_eq!(settings_key(&remote)?, r#"[1,"1.18.1","cloud","","Black",10,"japanese",6.5,19]"#);
         // Linking both colours must not silently report both as the player.
         directory.save_my_names(Some(me), "Me", &[(source, "opponent".into())])?;
         assert_eq!(build(&project, &path)?["identified"], 0);

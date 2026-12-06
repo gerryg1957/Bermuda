@@ -2896,7 +2896,11 @@ impl ffi::BermudaApp {
             let provenance: bermuda::game_analysis::Provenance = serde_json::from_value(report["provenance"].clone())
                 .map_err(|e| e.to_string())?;
             let working = katago_working_directory()?;
-            let config = KataGoConfiguration::new(provenance.executable, provenance.network, provenance.config, &working);
+            // Remote engines are offered in KataGo setup in a later change.
+            let current: Option<&KataGoConfiguration> = None;
+            let config = bermuda::game_analysis::configuration_for_run(&provenance, current, &working).ok_or_else(|| format!(
+                "This analysis was made with the remote engine \"{}\". Choose it in Set up KataGo to deepen a candidate.",
+                provenance.remote.as_ref().map(|remote| remote.name.as_str()).unwrap_or_default()))?;
             Ok((run_id, vertex, config, working.join("game-analysis.sqlite3")))
         })();
         let (run_id, vertex, config, path) = match input {
@@ -3036,12 +3040,10 @@ impl ffi::BermudaApp {
             let started = std::time::Instant::now();
             let mut initial_count = None;
             let result = (|| -> anyhow::Result<_> {
-                let run = match focus_turn {
-                    Some(turn) => bermuda::game_analysis::prepare_position(request, title, &configuration, &stop, turn)?,
-                    None => bermuda::game_analysis::prepare(request, title, &configuration, &stop)?,
-                };
+                // A remote engine is started to identify the run, then analyses it.
+                let (run, engine) = bermuda::game_analysis::identify_run(request, title, &configuration, &stop, focus_turn)?;
                 let store = bermuda::game_analysis::AnalysisStore::open(&path)?;
-                bermuda::game_analysis::analyse_game(run, &configuration, &store, &stop, |run, _| {
+                bermuda::game_analysis::analyse_game_with(run, engine, &configuration, &store, &stop, |run, _| {
                     let initial = *initial_count.get_or_insert(run.results.len());
                     let completed = run.results.len().saturating_sub(initial);
                     let seconds = started.elapsed().as_secs_f64();

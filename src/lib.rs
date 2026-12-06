@@ -49,7 +49,7 @@ pub use game::{GameRecord, Metadata, SetupStone, extract_main_variation};
 pub use katago::{
     AnalysisCandidate, AnalysisMove, AnalysisOutcome, AnalysisPoint, AnalysisPosition,
     AnalysisRequest, AnalysisResult, AnalysisStone, AnalysisVertex, EngineVersion,
-    KataGoConfiguration, KataGoControl, KataGoProcess, analysis_position_from_states,
+    KataGoConfiguration, KataGoControl, KataGoEngine, KataGoProcess, analysis_position_from_states,
     parse_analysis_response,
 };
 pub use katago_worker::{KataGoWorker, KataGoWorkerEvent};

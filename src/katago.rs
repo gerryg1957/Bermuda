@@ -1,5 +1,6 @@
 use std::{
     collections::HashMap,
+    ffi::OsStr,
     io::{BufRead, BufReader, Write},
     path::PathBuf,
     process::{Child, ChildStdin, Command, Stdio},
@@ -61,15 +62,26 @@ pub struct AnalysisResult {
     pub warnings: Vec<String>,
 }
 
+/// Where the network and analysis configuration come from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KataGoEngine {
+    /// KataGo on this computer, with these files.
+    Local { model: PathBuf, config: PathBuf },
+    /// A program that runs KataGo elsewhere, with its own network and
+    /// configuration, and speaks KataGo's analysis protocol. The name is the
+    /// user's, shown with the analysis.
+    Remote { name: String },
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KataGoConfiguration {
     pub executable: PathBuf,
-    pub model: PathBuf,
-    pub config: PathBuf,
+    pub engine: KataGoEngine,
     pub working_directory: PathBuf,
 }
 
 impl KataGoConfiguration {
+    /// KataGo on this computer.
     pub fn new(
         executable: impl Into<PathBuf>,
         model: impl Into<PathBuf>,
@@ -78,10 +90,48 @@ impl KataGoConfiguration {
     ) -> Self {
         Self {
             executable: executable.into(),
-            model: model.into(),
-            config: config.into(),
+            engine: KataGoEngine::Local {
+                model: model.into(),
+                config: config.into(),
+            },
             working_directory: working_directory.into(),
         }
+    }
+
+    /// A program that runs KataGo elsewhere.
+    pub fn remote(
+        executable: impl Into<PathBuf>,
+        name: impl Into<String>,
+        working_directory: impl Into<PathBuf>,
+    ) -> Self {
+        Self {
+            executable: executable.into(),
+            engine: KataGoEngine::Remote { name: name.into() },
+            working_directory: working_directory.into(),
+        }
+    }
+
+    /// The user's name for a remote engine; `None` for a local one.
+    pub fn remote_name(&self) -> Option<&str> {
+        match &self.engine {
+            KataGoEngine::Local { .. } => None,
+            KataGoEngine::Remote { name } => Some(name),
+        }
+    }
+
+    /// Arguments for KataGo's analysis engine. A remote engine chooses its
+    /// own network and configuration, but must pass the override on.
+    fn analysis_arguments(&self) -> Vec<&OsStr> {
+        let mut arguments = vec![OsStr::new("analysis")];
+        if let KataGoEngine::Local { model, config } = &self.engine {
+            arguments.extend([OsStr::new("-model"), model.as_os_str()]);
+            arguments.extend([OsStr::new("-config"), config.as_os_str()]);
+        }
+        arguments.extend([
+            OsStr::new("-override-config"),
+            OsStr::new("reportAnalysisWinratesAs=BLACK"),
+        ]);
+        arguments
     }
 }
 
@@ -323,13 +373,7 @@ impl KataGoProcess {
         }
         let mut child = command
             .current_dir(&configuration.working_directory)
-            .arg("analysis")
-            .arg("-model")
-            .arg(&configuration.model)
-            .arg("-config")
-            .arg(&configuration.config)
-            .arg("-override-config")
-            .arg("reportAnalysisWinratesAs=BLACK")
+            .args(configuration.analysis_arguments())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
@@ -878,6 +922,47 @@ fn parse_vertex(value: &str, board_size: u8) -> Result<AnalysisVertex> {
     Ok(AnalysisVertex::Point(AnalysisPoint { x, y: row - 1 }))
 }
 
+/// Fake engines for tests: Python scripts run through a shell wrapper.
+///
+/// Executing a file just written can fail with ETXTBSY while other test
+/// threads fork. So each directory gets one wrapper, written once and probed
+/// until it runs, and each fake engine is a symlink to it running the script
+/// beside the link, which is plain data and can be rewritten freely.
+#[cfg(all(test, unix))]
+pub(crate) mod fake_engine {
+    use std::{
+        os::unix::fs::PermissionsExt,
+        path::{Path, PathBuf},
+        process::{Command, Stdio},
+    };
+
+    /// Make `directory/name` an engine running the Python `script`.
+    pub(crate) fn install(directory: &Path, name: &str, script: &str) -> PathBuf {
+        let wrapper = directory.join(".fake-engine");
+        if !wrapper.exists() {
+            std::fs::write(&wrapper, "#!/bin/sh\nexec python3 \"$0.py\" \"$@\"\n").unwrap();
+            std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+            // Runs `.fake-engine.py`, which doesn't exist: harmless.
+            while let Err(error) = Command::new(&wrapper)
+                .stdin(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+            {
+                assert_eq!(error.raw_os_error(), Some(26), "{error}");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+        let program = directory.join(name);
+        let mut script_path = program.clone().into_os_string();
+        script_path.push(".py");
+        std::fs::write(script_path, script).unwrap();
+        if !program.exists() {
+            std::os::unix::fs::symlink(&wrapper, &program).unwrap();
+        }
+        program
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1185,11 +1270,10 @@ mod tests {
     /// `null` for no answer at all) and analyses any position instantly.
     #[cfg(unix)]
     fn fake_engine(directory: &std::path::Path, answer: &str) -> KataGoConfiguration {
-        use std::os::unix::fs::PermissionsExt;
-        let executable = directory.join("engine");
-        std::fs::write(
-            &executable,
-            format!(
+        let executable = super::fake_engine::install(
+            directory,
+            "engine",
+            &format!(
                 r#"#!/usr/bin/env python3
 import sys,json
 ANSWER=json.loads({answer:?})
@@ -1202,10 +1286,7 @@ for line in sys.stdin:
  print(json.dumps({{'id':r['id'],'turnNumber':len(r['moves']),'isDuringSearch':False,'rootInfo':{{'currentPlayer':'B','visits':10,'scoreLead':1,'winrate':0.5}},'moveInfos':[{{'move':'pass','visits':10,'scoreLead':1,'winrate':0.5,'pv':['pass']}}]}}),flush=True)
 "#
             ),
-        )
-        .expect("write fake engine");
-        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755))
-            .expect("make fake engine executable");
+        );
         KataGoConfiguration::new(
             executable,
             directory.join("model"),
@@ -1284,5 +1365,53 @@ for line in sys.stdin:
         assert_eq!(process.analyse(&empty_board("again"))?.id, "again");
         assert_eq!(process.take_identified(), Some(EngineVersion::default()));
         process.shutdown()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn passes_files_only_to_local_engines() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let executable = super::fake_engine::install(
+            directory.path(),
+            "engine",
+            r#"#!/usr/bin/env python3
+import sys,json
+with open('args.json','w') as f: json.dump(sys.argv[1:],f)
+for line in sys.stdin:
+ r=json.loads(line)
+ print(json.dumps({'id':r['id'],'action':'query_version','version':'1.18.1'}),flush=True)
+"#,
+        );
+        let arguments = |configuration: &KataGoConfiguration| -> Result<serde_json::Value> {
+            let mut process = KataGoProcess::start(configuration)?;
+            process.identify()?;
+            process.shutdown()?;
+            Ok(serde_json::from_str(&std::fs::read_to_string(
+                directory.path().join("args.json"),
+            )?)?)
+        };
+        let local = KataGoConfiguration::new(&executable, "/n.bin.gz", "/a.cfg", directory.path());
+        assert_eq!(
+            arguments(&local)?,
+            serde_json::json!([
+                "analysis",
+                "-model",
+                "/n.bin.gz",
+                "-config",
+                "/a.cfg",
+                "-override-config",
+                "reportAnalysisWinratesAs=BLACK"
+            ])
+        );
+        let remote = KataGoConfiguration::remote(&executable, "cloud", directory.path());
+        assert_eq!(
+            arguments(&remote)?,
+            serde_json::json!([
+                "analysis",
+                "-override-config",
+                "reportAnalysisWinratesAs=BLACK"
+            ])
+        );
+        Ok(())
     }
 }
