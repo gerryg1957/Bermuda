@@ -2,9 +2,36 @@
 
 **Status:** Canonical project-wide work plan.
 
-**Last updated:** 23 November 2026.
+**Last updated:** 6 December 2026.
 
 ## Latest workflow update
+
+6 December 2026: Whole-game analysis now keeps at most two positions outstanding,
+with immediate reply notification instead of fixed 50 ms polling. Replies are
+matched to their requests and committed even when they arrive out of order;
+the graph retains move order, and Pause/resume reuses completed replies beyond
+a gap. Position-only and interactive analysis retain their existing roles.
+Engine configuration and saved-run identities are unchanged. Synthetic engine
+tests cover concurrent dispatch, out-of-order replies, cancellation, restart,
+engine errors and reuse of saved results. All 312 core and integration tests
+pass; three tests needing real KataGo remain ignored in the automated suite.
+
+Desktop acceptance confirmed by Gerry on 6 December: the same 266-position
+game completed at a displayed 40.6 positions/minute, compared with the earlier
+Bermuda baseline of 26.7 (about 52% higher throughput). No separate stopwatch
+time was recorded for this run. Pause followed by Resume also completed
+successfully. Accepted local settings: two analysis threads, 32 search threads
+per position, batch limit 64, the existing patched OpenCL engine, FP16 storage
+with FP32 computation, and the existing b18 network. Batch 64 is specific to
+this tested setup, not a new default for other hardware.
+
+Next investigation, deferred after this checkpoint: the remaining RX 9070 XT /
+NVIDIA L4 performance gap. Local direct queued analysis reached 43.10 positions
+per minute versus Matt's reported 125; these single local runs and different
+network weights/backends do not establish Rusticl as the cause. Investigate
+backend/precision, driver/libclc, tuning and CPU/GPU workload with controlled
+comparisons. Preserve this accepted working baseline and compare numerical
+results as well as speed before adopting further engine changes.
 
 4 December 2026: My games now has Add games, Report card and an Options menu
 containing Manage names. Report card opens a full-width Overview without

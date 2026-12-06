@@ -1,10 +1,10 @@
-//! Persistent, one-game analysis. A single request is active at a time.
-use std::{fs::File, io::Read, path::Path, sync::{atomic::{AtomicBool, Ordering}, mpsc::TryRecvError}, thread, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
+//! Persistent, one-game analysis with at most two requests active at a time.
+use std::{collections::{BTreeMap, HashMap}, fs::File, io::Read, path::Path, sync::{atomic::{AtomicBool, Ordering}, mpsc::TryRecvError}, thread, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
 use anyhow::{Context, Result, bail};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use crate::{AnalysisRequest, AnalysisResult, AnalysisOutcome, Colour, KataGoConfiguration, KataGoWorker, KataGoWorkerEvent};
+use crate::{AnalysisRequest, AnalysisResult, AnalysisOutcome, Colour, KataGoConfiguration, KataGoProcess, KataGoWorker, KataGoWorkerEvent};
 
 const POLICY: u32 = 1;
 
@@ -119,6 +119,7 @@ impl AnalysisStore {
         db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
           CREATE TABLE IF NOT EXISTS analysis_runs (id TEXT PRIMARY KEY, header TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS analysis_positions (run_id TEXT NOT NULL, turn INTEGER NOT NULL, result TEXT NOT NULL, PRIMARY KEY(run_id,turn));
+          CREATE TABLE IF NOT EXISTS analysis_position_inbox (run_id TEXT NOT NULL, turn INTEGER NOT NULL, result TEXT NOT NULL, PRIMARY KEY(run_id,turn));
           CREATE TABLE IF NOT EXISTS analysis_candidates (run_id TEXT NOT NULL, turn INTEGER NOT NULL, vertex TEXT NOT NULL, result TEXT NOT NULL, PRIMARY KEY(run_id,turn,vertex));")?;
         Ok(Self { db })
     }
@@ -221,6 +222,56 @@ impl AnalysisStore {
         self.db.execute("INSERT INTO analysis_positions VALUES (?1,?2,?3)", params![run.run_id, result.turn_number, serde_json::to_string(result)?])?;
         Ok(())
     }
+
+    /// Completed replies beyond a gap are durable, but not yet part of the
+    /// contiguous report. Existing readers and saved-run identities stay valid.
+    fn completed_ahead(&self, run: &GameAnalysis) -> Result<BTreeMap<usize, AnalysisResult>> {
+        let mut query = self.db.prepare("SELECT turn,result FROM analysis_position_inbox WHERE run_id=?1 ORDER BY turn")?;
+        let rows = query.query_map([&run.run_id], |r| Ok((r.get::<_, u32>(0)?, r.get::<_, String>(1)?)))?;
+        let mut pending = BTreeMap::new();
+        for row in rows {
+            let (turn, json) = row?;
+            let turn = turn as usize;
+            let result: AnalysisResult = serde_json::from_str(&json)?;
+            validate_result(&run.request, turn, &result)?;
+            if run.complete() || turn < run.next_turn() || run.focus_turn.is_some_and(|focus| turn != focus as usize) {
+                bail!("Invalid pending analysis at position {turn}");
+            }
+            pending.insert(turn, result);
+        }
+        Ok(pending)
+    }
+
+    /// Store each full reply immediately and atomically advance any contiguous
+    /// prefix. A crash cannot leave a result in neither table or in both tables.
+    fn checkpoint_reply(&self, run: &mut GameAnalysis,
+        pending: &mut BTreeMap<usize, AnalysisResult>, incoming: Option<AnalysisResult>,
+    ) -> Result<()> {
+        let tx = self.db.unchecked_transaction()?;
+        if let Some(result) = incoming {
+            let turn = result.turn_number as usize;
+            validate_result(&run.request, turn, &result)?;
+            if run.complete() || turn < run.next_turn() || pending.contains_key(&turn)
+                || run.focus_turn.is_some_and(|focus| turn != focus as usize) {
+                bail!("Duplicate or unexpected analysis at position {turn}");
+            }
+            tx.execute("INSERT INTO analysis_position_inbox VALUES (?1,?2,?3)",
+                params![run.run_id, result.turn_number, serde_json::to_string(&result)?])?;
+            pending.insert(turn, result);
+        }
+        let mut promoted = Vec::new();
+        for offset in 0..run.total().saturating_sub(run.results.len()) {
+            let turn = run.next_turn() + offset;
+            let Some(result) = pending.get(&turn) else { break; };
+            tx.execute("INSERT INTO analysis_positions VALUES (?1,?2,?3)",
+                params![run.run_id, result.turn_number, serde_json::to_string(result)?])?;
+            tx.execute("DELETE FROM analysis_position_inbox WHERE run_id=?1 AND turn=?2", params![run.run_id, result.turn_number])?;
+            promoted.push(turn);
+        }
+        tx.commit()?;
+        for turn in promoted { run.results.push(pending.remove(&turn).expect("committed result")); }
+        Ok(())
+    }
 }
 
 /// Search AFTER the chosen move. Preserve all earlier moves for ko/history,
@@ -315,34 +366,74 @@ fn validate_result(request: &AnalysisRequest, turn: usize, result: &AnalysisResu
 pub fn analyse_game(mut run: GameAnalysis, config: &KataGoConfiguration, store: &AnalysisStore,
     stop: &AtomicBool, mut progress: impl FnMut(&GameAnalysis, &str) -> bool) -> Result<GameAnalysis> {
     run = store.restore(run)?;
+    let mut pending = store.completed_ahead(&run)?;
+    if !pending.is_empty() { store.checkpoint_reply(&mut run, &mut pending, None)?; }
     if !progress(&run, "Saved results loaded") || run.complete() || stop.load(Ordering::Relaxed) { return Ok(run); }
-    let worker = KataGoWorker::start(config)?;
-    while run.results.len() < run.total() {
-        if stop.load(Ordering::Relaxed) { break; }
-        let turn = run.next_turn();
-        let mut request = run.request.clone();
-        request.id = format!("whole-{}-{turn}", run.run_id);
-        request.moves.truncate(turn);
-        worker.submit_latest(request.clone())?;
-        let started = Instant::now();
-        let result = loop {
-            if stop.load(Ordering::Relaxed) { worker.cancel_all()?; return Ok(run); }
-            if started.elapsed() > Duration::from_secs(1800) { bail!("Position {turn} timed out after 30 minutes; saved positions can be resumed"); }
-            match worker.try_recv() {
-                Ok(KataGoWorkerEvent::Analysis { request_id, outcome }) => {
-                    if request_id != request.id { bail!("Unexpected whole-game analysis response"); }
-                    match outcome { AnalysisOutcome::Complete(result) => break result, AnalysisOutcome::Terminated => return Ok(run) }
-                }
-                Ok(KataGoWorkerEvent::Error { message, .. }) => bail!("{message}"),
-                Err(TryRecvError::Disconnected) => bail!("KataGo worker disconnected"),
-                Err(TryRecvError::Empty) => thread::sleep(Duration::from_millis(50)),
+    // A separate process keeps interactive submit_latest/cancellation unchanged.
+    // Engine thread and neural batch settings are still supplied by its config.
+    let mut engine = KataGoProcess::start(config)?;
+    let limit = if run.focus_turn.is_some() { 1 } else { 2 };
+    let end = run.focus_turn.map(|t| t as usize + 1).unwrap_or(run.total());
+    let mut next = run.next_turn();
+    let mut active: BTreeMap<usize, (AnalysisRequest, Instant)> = BTreeMap::new();
+    let mut warnings = HashMap::new();
+    let mut stopping_since = None;
+    let mut notify_progress = true;
+    loop {
+        if (stop.load(Ordering::Relaxed) || !notify_progress) && stopping_since.is_none() {
+            stopping_since = Some(Instant::now());
+            for (turn, (request, _)) in &active {
+                // Even if the engine has just exited, drain any full replies it
+                // already sent. Drop forcibly reaps an unresponsive engine.
+                let _ = engine.control().terminate(&format!("pause-{turn}"), &request.id);
             }
+        }
+        if let Some(since) = stopping_since {
+            if active.is_empty() || since.elapsed() >= Duration::from_secs(2) { break; }
+        } else {
+            while active.len() < limit && next < end && !stop.load(Ordering::Relaxed) {
+                let turn = next;
+                next += 1;
+                if turn < run.next_turn() || pending.contains_key(&turn) { continue; }
+                let mut request = run.request.clone();
+                request.id = format!("whole-{}-{turn}", run.run_id);
+                request.moves.truncate(turn);
+                engine.send_analysis(&request)?;
+                active.insert(turn, (request, Instant::now()));
+            }
+            if active.is_empty() { break; }
+            for (turn, (_, started)) in &active {
+                if started.elapsed() > Duration::from_secs(1800) {
+                    bail!("Position {turn} timed out after 30 minutes; saved positions can be resumed");
+                }
+            }
+        }
+        let requests: Vec<_> = active.values().map(|(request, _)| request).collect();
+        let response = engine.wait_for_any_analysis(&requests, &mut warnings, Duration::from_millis(50));
+        let response = match response {
+            Ok(response) => response,
+            // Pausing an engine that exits instead of acknowledging cancellation
+            // still retains everything checkpointed before it closed stdout.
+            Err(_) if stopping_since.is_some() => break,
+            Err(error) => return Err(error),
         };
-        validate_result(&run.request, turn, &result)?;
-        store.save_position(&run, &result)?;
-        run.results.push(result);
-        if !progress(&run, "Analysing") { break; }
+        let Some((id, outcome)) = response else { continue; };
+        let turn = *active.iter().find(|(_, (r, _))| r.id == id)
+            .context("Unexpected whole-game response")?.0;
+        active.remove(&turn);
+        match outcome {
+            AnalysisOutcome::Complete(result) => {
+                validate_result(&run.request, turn, &result)?;
+                // KataGo can return a partial final reply after terminate.
+                if stopping_since.is_some() && result.visits < run.request.max_visits { continue; }
+                store.checkpoint_reply(&mut run, &mut pending, Some(result))?;
+                if notify_progress { notify_progress = progress(&run, "Analysing"); }
+            }
+            AnalysisOutcome::Terminated if stopping_since.is_some() => {}
+            AnalysisOutcome::Terminated => bail!("Position {turn} was terminated unexpectedly; saved positions can be resumed"),
+        }
     }
+    if run.complete() { engine.shutdown()?; }
     Ok(run)
 }
 
@@ -592,13 +683,229 @@ for line in sys.stdin:
         let run = prepare(request, "Game".into(), &config, &stop)?;
         let store = AnalysisStore::open(&temp.path().join("analysis.sqlite3"))?;
         let partial = analyse_game(run.clone(), &config, &store, &stop, |r, _| { if r.results.len() == 1 { stop.store(true, Ordering::Relaxed); } true })?;
-        assert_eq!(partial.results.len(), 1);
+        // A second full reply may already have arrived when Pause is observed.
+        assert!((1..=2).contains(&partial.results.len()));
         stop.store(false, Ordering::Relaxed);
         let complete = analyse_game(run.clone(), &config, &store, &stop, |_, _| true)?;
         assert!(complete.complete());
         assert_eq!(std::fs::read_to_string(temp.path().join("requests.txt"))?, "0\n1\n2\n");
         std::fs::remove_file(&config.executable)?;
         assert!(analyse_game(run, &config, &store, &stop, |_, _| true)?.complete());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    fn concurrent_fixture(path: &Path) -> Result<(KataGoConfiguration, AnalysisRequest)> {
+        use std::os::unix::fs::PermissionsExt;
+        let (config, request) = fixture(path);
+        std::fs::write(&config.executable, r#"#!/usr/bin/env python3
+import sys,json,signal
+from pathlib import Path
+signal.alarm(8) # A serial client cannot satisfy the normal two-request barrier.
+mode=Path('mode.txt').read_text().strip() if Path('mode.txt').exists() else 'normal'
+pending={}
+def event(kind,turn):
+ with open('events.txt','a') as f: f.write(f'{kind} {turn}\n')
+def reply(r,visits=None,turn=None):
+ t=len(r['moves'])
+ print(json.dumps({'id':r['id'],'turnNumber':t if turn is None else turn,'isDuringSearch':False,
+  'rootInfo':{'currentPlayer':'B' if t%2==0 else 'W','visits':r['maxVisits'] if visits is None else visits,'scoreLead':2-t,'winrate':0.5},
+  'moveInfos':[{'move':'pass','visits':10,'scoreLead':2-t,'winrate':0.5,'pv':['pass']}]}),flush=True)
+ event('done',t)
+for line in sys.stdin:
+ r=json.loads(line)
+ if r.get('action'):
+  if mode=='unresponsive': continue
+  print(json.dumps(r),flush=True)
+  old=pending.pop(r.get('terminateId'),None)
+  if old:
+   event('cancel',len(old['moves']))
+   if mode=='pause_prefix': reply(old,visits=1)
+   else: print(json.dumps({'id':old['id'],'noResults':True}),flush=True)
+  continue
+ t=len(r['moves']); event('request',t); pending[r['id']]=r
+ if mode=='unresponsive': continue
+ if mode=='unknown':
+  print(json.dumps({'id':'not-submitted','error':'unexpected'}),flush=True); continue
+ if mode=='short': reply(r,visits=1); pending.pop(r['id']); continue
+ if mode=='wrong_turn': reply(r,turn=t+1); pending.pop(r['id']); continue
+ if mode=='pause_prefix':
+  if t==0: reply(r); pending.pop(r['id'])
+  continue
+ if mode in ('pause_gap','crash_gap'):
+  if t==1:
+   reply(r); pending.pop(r['id'])
+   if mode=='crash_gap':
+    first=next(iter(pending.values()))
+    print(json.dumps({'id':first['id'],'error':'deliberate failure'}),flush=True)
+  continue
+ if len(pending)==2 or t==2:
+  for q in reversed(list(pending.values())):
+   print(json.dumps({'id':q['id'],'warning':f'warning-{len(q["moves"])}'}),flush=True)
+   reply(q); pending.pop(q['id'])
+"#)?;
+        std::fs::set_permissions(&config.executable, std::fs::Permissions::from_mode(0o755))?;
+        Ok((config, request))
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn concurrent_replies_are_bounded_ordered_and_keep_their_warnings() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let (config, request) = concurrent_fixture(temp.path())?;
+        let stop = AtomicBool::new(false);
+        let run = prepare(request, "Concurrent".into(), &config, &stop)?;
+        let store = AnalysisStore::open(&temp.path().join("analysis.sqlite3"))?;
+        let complete = analyse_game(run, &config, &store, &stop, |run, _| {
+            assert!(run.results.iter().enumerate().all(|(turn, result)| result.turn_number as usize == turn));
+            true
+        })?;
+        assert!(complete.complete());
+        assert_eq!(store.load(&complete.run_id)?.results, complete.results);
+        for result in &complete.results {
+            assert_eq!(result.warnings, vec![format!("KataGo warning: warning-{}", result.turn_number)]);
+        }
+        let events = std::fs::read_to_string(temp.path().join("events.txt"))?;
+        let mut active = std::collections::HashSet::new();
+        let mut maximum = 0;
+        for line in events.lines() {
+            let (kind, turn) = line.split_once(' ').unwrap();
+            if kind == "request" { assert!(active.insert(turn)); maximum = maximum.max(active.len()); }
+            else { assert!(active.remove(turn)); }
+        }
+        assert_eq!(maximum, 2);
+        assert!(active.is_empty());
+        assert!(store.completed_ahead(&complete)?.is_empty());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pause_preserves_reply_beyond_gap_and_restart_does_not_resubmit_it() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let (config, request) = concurrent_fixture(temp.path())?;
+        std::fs::write(temp.path().join("mode.txt"), "pause_gap")?;
+        let stop = AtomicBool::new(false);
+        let run = prepare(request, "Pause gap".into(), &config, &stop)?;
+        let path = temp.path().join("analysis.sqlite3");
+        let store = AnalysisStore::open(&path)?;
+        let paused = analyse_game(run.clone(), &config, &store, &stop, |_, stage| {
+            if stage == "Analysing" { stop.store(true, Ordering::Relaxed); }
+            true
+        })?;
+        assert!(paused.results.is_empty());
+        assert_eq!(store.completed_ahead(&paused)?.keys().copied().collect::<Vec<_>>(), vec![1]);
+        drop(store);
+        let store = AnalysisStore::open(&path)?;
+        std::fs::write(temp.path().join("mode.txt"), "normal")?;
+        stop.store(false, Ordering::Relaxed);
+        let complete = analyse_game(run, &config, &store, &stop, |_, _| true)?;
+        assert!(complete.complete());
+        let events = std::fs::read_to_string(temp.path().join("events.txt"))?;
+        assert_eq!(events.lines().filter(|line| *line == "request 1").count(), 1);
+        assert_eq!(events.lines().filter(|line| *line == "request 0").count(), 2);
+        assert!(events.contains("cancel 0"));
+        assert!(store.completed_ahead(&complete)?.is_empty());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn engine_failure_keeps_completed_reply_beyond_gap() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let (config, request) = concurrent_fixture(temp.path())?;
+        std::fs::write(temp.path().join("mode.txt"), "crash_gap")?;
+        let stop = AtomicBool::new(false);
+        let run = prepare(request, "Crash gap".into(), &config, &stop)?;
+        let path = temp.path().join("analysis.sqlite3");
+        let store = AnalysisStore::open(&path)?;
+        let error = analyse_game(run.clone(), &config, &store, &stop, |_, _| true).unwrap_err();
+        assert!(error.to_string().contains("deliberate failure"));
+        assert!(store.load(&run.run_id)?.results.is_empty());
+        assert_eq!(store.completed_ahead(&run)?.len(), 1);
+        drop(store);
+        let store = AnalysisStore::open(&path)?;
+        std::fs::write(temp.path().join("mode.txt"), "normal")?;
+        assert!(analyse_game(run, &config, &store, &stop, |_, _| true)?.complete());
+        let events = std::fs::read_to_string(temp.path().join("events.txt"))?;
+        assert_eq!(events.lines().filter(|line| *line == "request 1").count(), 1);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pause_discards_partial_replies_and_false_callback_stops_submission() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let (config, request) = concurrent_fixture(temp.path())?;
+        std::fs::write(temp.path().join("mode.txt"), "pause_prefix")?;
+        let stop = AtomicBool::new(false);
+        let run = prepare(request, "Pause prefix".into(), &config, &stop)?;
+        let store = AnalysisStore::open(&temp.path().join("analysis.sqlite3"))?;
+        let paused = analyse_game(run, &config, &store, &stop, |run, _| run.results.is_empty())?;
+        assert_eq!(paused.results.len(), 1);
+        assert!(store.completed_ahead(&paused)?.is_empty());
+        let events = std::fs::read_to_string(temp.path().join("events.txt"))?;
+        assert!(events.contains("cancel 1"));
+        assert!(!events.contains("request 2"));
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn invalid_concurrent_replies_do_not_become_checkpoints() -> Result<()> {
+        for mode in ["unknown", "wrong_turn"] {
+            let temp = tempfile::tempdir()?;
+            let (config, request) = concurrent_fixture(temp.path())?;
+            std::fs::write(temp.path().join("mode.txt"), mode)?;
+            let stop = AtomicBool::new(false);
+            let run = prepare(request, mode.into(), &config, &stop)?;
+            let store = AnalysisStore::open(&temp.path().join("analysis.sqlite3"))?;
+            assert!(analyse_game(run.clone(), &config, &store, &stop, |_, _| true).is_err());
+            assert!(store.load(&run.run_id)?.results.is_empty());
+            assert!(store.completed_ahead(&run)?.is_empty());
+        }
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn normal_engine_completion_can_use_its_own_lower_limit() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let (config, request) = concurrent_fixture(temp.path())?;
+        std::fs::write(temp.path().join("mode.txt"), "short")?;
+        let stop = AtomicBool::new(false);
+        let run = prepare(request, "Engine limit".into(), &config, &stop)?;
+        let store = AnalysisStore::open(&temp.path().join("analysis.sqlite3"))?;
+        let complete = analyse_game(run, &config, &store, &stop, |_, _| true)?;
+        assert!(complete.complete());
+        assert!(complete.results.iter().all(|r| r.visits == 1));
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pause_reaps_an_engine_that_never_replies() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let (config, request) = concurrent_fixture(temp.path())?;
+        std::fs::write(temp.path().join("mode.txt"), "unresponsive")?;
+        let stop = AtomicBool::new(false);
+        let run = prepare(request, "Unresponsive".into(), &config, &stop)?;
+        let store = AnalysisStore::open(&temp.path().join("analysis.sqlite3"))?;
+        let events = temp.path().join("events.txt");
+        let started = Instant::now();
+        let paused = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while started.elapsed() < Duration::from_secs(3) {
+                    if std::fs::read_to_string(&events).unwrap_or_default().contains("request 1") { break; }
+                    thread::sleep(Duration::from_millis(10));
+                }
+                stop.store(true, Ordering::Relaxed);
+            });
+            analyse_game(run, &config, &store, &stop, |_, _| true)
+        })?;
+        assert!(started.elapsed() < Duration::from_secs(6));
+        assert!(paused.results.is_empty());
+        assert!(std::fs::read_to_string(events)?.contains("request 1"));
         Ok(())
     }
 }

@@ -1,8 +1,11 @@
 use std::{
+    collections::HashMap,
     io::{BufRead, BufReader, Write},
     path::PathBuf,
-    process::{Child, ChildStdin, ChildStdout, Command, Stdio},
-    sync::{Arc, Mutex},
+    process::{Child, ChildStdin, Command, Stdio},
+    sync::{Arc, Mutex, mpsc::{self, Receiver, RecvTimeoutError}},
+    thread::{self, JoinHandle},
+    time::Duration,
 };
 
 use anyhow::{Context, Result, bail};
@@ -249,7 +252,8 @@ impl KataGoControl {
 pub struct KataGoProcess {
     child: Option<Child>,
     stdin: Arc<Mutex<Option<ChildStdin>>>,
-    stdout: BufReader<ChildStdout>,
+    responses: Receiver<std::io::Result<String>>,
+    reader: Option<JoinHandle<()>>,
 }
 
 impl KataGoProcess {
@@ -290,10 +294,25 @@ impl KataGoProcess {
             .take()
             .expect("KataGo stdout was configured as piped");
 
+        let (sender, responses) = mpsc::channel();
+        let reader = match thread::Builder::new().name("bermuda-katago-output".into()).spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                let failed = line.is_err();
+                if sender.send(line).is_err() || failed { break; }
+            }
+        }) {
+            Ok(reader) => reader,
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(error).context("starting KataGo output reader");
+            }
+        };
         Ok(Self {
             child: Some(child),
             stdin: Arc::new(Mutex::new(Some(stdin))),
-            stdout: BufReader::new(stdout),
+            responses,
+            reader: Some(reader),
         })
     }
 
@@ -335,104 +354,55 @@ impl KataGoProcess {
     }
 
     pub fn wait_for_analysis(&mut self, request: &AnalysisRequest) -> Result<AnalysisOutcome> {
-        let mut warnings = Vec::new();
-
+        let mut warnings = HashMap::new();
         loop {
-            let mut line = String::new();
-
-            let bytes = self
-                .stdout
-                .read_line(&mut line)
-                .context("reading KataGo analysis response")?;
-
-            if bytes == 0 {
-                bail!(
-                    "KataGo closed stdout before returning analysis for {:?}",
-                    request.id
-                );
+            if let Some((_, outcome)) = self.wait_for_any_analysis(
+                &[request], &mut warnings, Duration::from_secs(60))? {
+                return Ok(outcome);
             }
-
-            let line = line.trim();
-
-            if line.is_empty() {
-                continue;
-            }
-
-            let notice: ProtocolNotice =
-                serde_json::from_str(line).context("parsing KataGo protocol message")?;
-
-            /*
-             * A terminate action has its own acknowledgement on stdout.
-             * It is not an analysis response and may arrive while we are
-             * waiting for the terminated analysis to emit its final reply.
-             */
-            if notice.action.as_deref() == Some("terminate") {
-                continue;
-            }
-
-            if notice.error.is_some() || notice.warning.is_some() {
-                if let Some(id) = notice.id.as_deref()
-                    && id != request.id
-                {
-                    bail!(
-                        "KataGo returned protocol notice for request {id:?}                          while waiting for {:?}",
-                        request.id
-                    );
-                }
-            }
-
-            if let Some(error) = notice.error {
-                match notice.field {
-                    Some(field) => {
-                        bail!("KataGo error for field {field:?}: {error}");
-                    }
-                    None => {
-                        bail!("KataGo error: {error}");
-                    }
-                }
-            }
-
-            if let Some(warning) = notice.warning {
-                let text = match notice.field {
-                    Some(field) => {
-                        format!("KataGo warning for field {field:?}: {warning}")
-                    }
-                    None => format!("KataGo warning: {warning}"),
-                };
-
-                warnings.push(text);
-                continue;
-            }
-
-            if notice.no_results {
-                if notice.id.as_deref() != Some(request.id.as_str()) {
-                    bail!(
-                        "KataGo returned terminated analysis for {:?} while waiting for {:?}",
-                        notice.id,
-                        request.id
-                    );
-                }
-
-                return Ok(AnalysisOutcome::Terminated);
-            }
-
-            let mut result = parse_analysis_response(line, request.board_size)?;
-
-            if result.id != request.id {
-                bail!(
-                    "KataGo returned analysis for request {:?} while waiting for {:?}",
-                    result.id,
-                    request.id
-                );
-            }
-
-            if result.is_during_search {
-                continue;
-            }
-
-            result.warnings = warnings;
-            return Ok(AnalysisOutcome::Complete(result));
         }
+    }
+
+    /// Receive a reply for any submitted request. The channel wakes immediately
+    /// on output; the timeout lets whole-game callers check pause/deadline flags.
+    pub(crate) fn wait_for_any_analysis(&mut self, requests: &[&AnalysisRequest],
+        warnings: &mut HashMap<String, Vec<String>>, timeout: Duration,
+    ) -> Result<Option<(String, AnalysisOutcome)>> {
+        let line = match self.responses.recv_timeout(timeout) {
+            Ok(line) => line.context("reading KataGo analysis response")?,
+            Err(RecvTimeoutError::Timeout) => return Ok(None),
+            Err(RecvTimeoutError::Disconnected) => bail!("KataGo closed stdout before returning analysis"),
+        };
+        let line = line.trim();
+        if line.is_empty() { return Ok(None); }
+        let notice: ProtocolNotice = serde_json::from_str(line).context("parsing KataGo protocol message")?;
+        if notice.action.as_deref() == Some("terminate") { return Ok(None); }
+        let request = notice.id.as_deref().map(|id| {
+            requests.iter().copied().find(|r| r.id == id)
+                .with_context(|| format!("KataGo returned a response for unknown request {id:?}"))
+        }).transpose()?;
+        if let Some(error) = notice.error {
+            bail!("KataGo error{}: {error}", notice.field.map(|f| format!(" for field {f:?}")).unwrap_or_default());
+        }
+        if let Some(warning) = notice.warning {
+            let text = format!("KataGo warning{}: {warning}",
+                notice.field.map(|f| format!(" for field {f:?}")).unwrap_or_default());
+            if let Some(request) = request {
+                warnings.entry(request.id.clone()).or_default().push(text);
+            } else {
+                for request in requests { warnings.entry(request.id.clone()).or_default().push(text.clone()); }
+            }
+            return Ok(None);
+        }
+        let request = request.context("KataGo analysis response has no request id")?;
+        if notice.no_results {
+            warnings.remove(&request.id);
+            return Ok(Some((request.id.clone(), AnalysisOutcome::Terminated)));
+        }
+        let mut result = parse_analysis_response(line, request.board_size)?;
+        if result.is_during_search { return Ok(None); }
+        result.warnings = warnings.remove(&request.id).unwrap_or_default();
+        Ok(Some((request.id.clone(), AnalysisOutcome::Complete(result))))
     }
 
     pub fn shutdown(mut self) -> Result<()> {
@@ -470,6 +440,11 @@ impl Drop for KataGoProcess {
                     let _ = child.wait();
                 }
             }
+        }
+        // A launcher may leave another process holding stdout. Do not let that
+        // prevent Pause or application shutdown; normal readers finish at EOF.
+        if let Some(reader) = self.reader.take() {
+            if reader.is_finished() { let _ = reader.join(); }
         }
     }
 }

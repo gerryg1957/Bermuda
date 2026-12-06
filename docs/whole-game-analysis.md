@@ -1,4 +1,4 @@
-# Whole-game analysis: first implementation
+# Whole-game analysis
 
 Open a personal game, a selected professional game, or a Study. In Study, choose **KataGo → Whole game…**. Select visits per position, komi and rules,
 then **Start analysis** (or **Resume analysis** for a partial report). The review workspace covers the area left of the board, including the game tree;
@@ -9,19 +9,31 @@ not inferred from SGF. Analysis covers position zero through the last position
 of the loaded line; for branched Studies this is the selected replay line.
 
 The source database/SGF is never rewritten. The engine runs on a background
-worker, one position at a time, with full prior move history and setup stones.
+worker, with at most two positions outstanding and full prior move history and
+setup stones in each request. It submits another position when either finishes;
+it does not queue the entire game. Position-only review still sends one request.
 A separate worker owns the game pass; interactive analysis on that controller
 is released before starting and is unavailable until the pass stops.
 
 ## Saved results and recovery
 
 `game-analysis.sqlite3` is stored in Bermuda's per-user KataGo working directory.
-Each completed position is committed before progress is shown. Pause cancels
-the current request; a partial current position is discarded. Reopen the same
-game/line and use **Start / resume** with the same settings after a pause or
+Each completed position is committed before progress is shown, even when replies
+arrive out of order. A separate inbox retains replies beyond a gap; the graph,
+decision list and displayed count advance only through consecutive saved
+positions. Resume reuses inbox results instead of analysing them again.
+
+Pause stops further submission and cancels both outstanding requests. Full
+replies already completed are retained; replies cut short by cancellation are
+discarded. The worker allows up to two seconds for cancellation replies before
+closing the process. Reopen the same game/line and use **Resume analysis** with
+the same settings after a pause or
 restart. Complete saved runs reload without launching an analysis process.
 The configured engine/model/configuration files must still be accessible to
 identify the matching run. The initial version has no separate saved-run browser.
+
+Existing saved runs remain compatible. Request scheduling is not part of run
+identity, so installing this change does not force completed games to rerun.
 
 The run key includes the complete ordered move history, resolved setup,
 initial player, board size, rules, komi, visit budget, policy version, and
@@ -36,6 +48,34 @@ Do not replace engine/network/configuration files while a run is active.
 Configurations that include other files are not fully fingerprinted in this
 first version: changes in included files require a change to the primary config
 (e.g. a comment) to create a new analysis identity.
+
+## Engine configuration and throughput
+
+The two-request limit is independent of KataGo's configuration. Actual parallel
+search needs `numAnalysisThreads = 2` (or more); a configuration with one analysis
+thread still works but processes queued positions in sequence. Bermuda does not
+change the configured search-thread count, batch size, precision or visit budget.
+Generated conservative CPU configurations are unchanged.
+
+Whole-game replies now wake the worker immediately, instead of waiting for the
+next 50 ms polling interval. A timed wait remains only to check Pause and request
+deadlines when there is no output. Interactive requests still use their existing
+supersession and cancellation rules.
+
+On the RX 9070 XT test setup, two analysis threads with 32 search threads each
+and `nnMaxBatchSize = 64` completed 266 directly queued positions in 370.31 s,
+versus 479.19 s with batch size 16. Sequential batch-64 analysis took 512.59 s:
+raising the batch limit alone did not help. These are single-run measurements
+from the comparison script, not timings of this new Bermuda worker.
+
+Desktop acceptance was confirmed on 6 December 2026. With the same game at
+1,000 visits, Japanese rules and komi 0.5, Bermuda displayed 40.6 positions/minute,
+up from the previous 26.7. No separate stopwatch time was captured for this run.
+Pause/resume was checked separately and completed successfully. Batch 64 is
+accepted for this machine, not a universal default. Keep a backup of the earlier
+configuration when promoting the tested settings. Copying the tested config
+byte for byte to the usual config path preserves its content hash and allows
+matching test-run checkpoints to be reused; older saved analyses remain available.
 
 ## Reading the report
 
@@ -81,7 +121,9 @@ Rate and ETA are rough position-throughput estimates for newly completed work.
    Analyse control for a deeper investigation of a selected position.
 
 Automated core tests cover checkpoint reopening, run separation, score signs,
-and a synthetic engine protocol run with pause/resume and cached completion.
+bounded concurrent requests, reversed replies and warning routing, pause/resume
+across a missing earlier reply, recovery after engine errors, cancellation of
+partial results, focused analysis and cached completion without an engine.
 Real-engine and full-application checks are separate acceptance work.
 
 ## Preview and save suggested continuations
