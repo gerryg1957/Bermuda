@@ -64,6 +64,41 @@ See [the build and acceptance record](katago-rocm-rx9070xt.md) for the packages,
 compiler paths, comparison results and reversible local setup. This is an
 Advanced/native route; guided installation still provides CPU analysis.
 
+## Use a remote engine
+
+Choose **Remote engine** when KataGo runs on another computer: a desktop with a
+good graphics card, a server reached over SSH, or a cloud GPU. A remote engine
+is a program on this computer that Bermuda starts as if it were KataGo, and
+that passes Bermuda's analysis requests to the real engine and its answers
+back. For example, a script that runs KataGo over SSH:
+
+    #!/bin/sh
+    exec ssh gpu-box katago analysis -model b18.bin.gz -config analysis.cfg "$@"
+
+or `katago-remote`, a forwarder for KataGo on a cloud GPU (Linux only for now).
+Windows includes an SSH client, so the same approach can work there.
+
+Browse to the program and give the engine a name, such as "b18 on the desktop".
+The network and analysis configuration are chosen where KataGo runs, so Bermuda
+doesn't ask for them. Bermuda starts the program with
+`analysis -override-config reportAnalysisWinratesAs=BLACK`; it must pass these
+arguments on to KataGo (the `"$@"` above), so that results are from Black's
+point of view.
+
+Run **Test setup**, then **Save**. The test reports the KataGo version, and the
+network if the engine reports it. If it doesn't, Bermuda keeps analysis from
+different engines apart by their names, so **give the engine a new name when
+you change its network**. Moving or updating the program itself doesn't hide
+earlier analysis; a different KataGo version or network starts new analysis,
+and earlier results stay available. See `katago-integration.md`.
+
+Starting a remote engine can take a while, for example while a cloud GPU starts.
+A remote engine's program and name are saved separately from your own
+installation, so switching between them keeps both. The `BERMUDA_KATAGO_*`
+environment overrides apply to your own installation only. Some remote engines serve
+one analysis at a time, as Bermuda does: don't use the same one from two
+programs at once.
+
 ## Flatpak and custom engines
 
 For the Flatpak edition, **Install for me** is the tested CPU route. Bermuda
@@ -76,6 +111,11 @@ libraries or GPU runtimes that are not available there. Access to the executable
 alone does not supply those dependencies. Custom GPU engines have not yet been
 validated for Bermuda's Flatpak package.
 
+Remote engines are not supported from the Flatpak edition yet. The program runs
+inside the sandbox, where it cannot reach the host's SSH configuration and keys
+or other tools it may need. Use the native RPM or source build for a remote
+engine.
+
 If an existing tuned engine cannot run in Flatpak, use the native RPM or source
 build for now. Do not replace a working engine merely to change package format.
 The RPM and Flatpak use separate settings and managed data locations.
@@ -85,7 +125,8 @@ The RPM and Flatpak use separate settings and managed data locations.
 The test analyses an empty 19×19 board with Black to play, Japanese rules, komi
 6.5 and a 10-visit budget. It reports a candidate, evaluation and elapsed time
 including startup. This confirms communication and model compatibility; it is
-not a speed benchmark or playing-strength measurement.
+not a speed benchmark or playing-strength measurement. On success it also shows
+the KataGo version the engine reports, and for a remote engine, its network.
 
 ## Release validation
 

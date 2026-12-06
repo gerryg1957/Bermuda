@@ -12,6 +12,9 @@ Frame {
     property string executable: ""
     property string network: ""
     property string configuration: ""
+    // The KataGo engine choice: "remote" with its name, or local.
+    property string engine: ""
+    property string remoteName: ""
     property int visitBudget: 200
     readonly property bool batchBusy: reportModel.batch_busy
     property bool pauseRequested: false
@@ -37,7 +40,7 @@ Frame {
     function startBatch(resume) {
         pauseRequested = false
         reportModel.startBatch(projectPath, resume, batchVisits.value, batchRules.currentText,
-            batchKomi.text, executable, network, configuration)
+            batchKomi.text, executable, network, configuration, engine, remoteName)
     }
     property string openError: ""
     property var report: {

@@ -31,7 +31,8 @@ mod ffi {
         #[cxx_name = "startBatch"]
         fn start_batch(self: Pin<&mut PersonalReportModel>, project_path: &QString, resume: bool,
             visits: i32, rules: &QString, fallback_komi: &QString,
-            executable: &QString, network: &QString, configuration: &QString);
+            executable: &QString, network: &QString, configuration: &QString,
+            engine: &QString, remote_name: &QString);
         #[qinvokable]
         #[cxx_name = "pauseBatch"]
         fn pause_batch(self: Pin<&mut PersonalReportModel>);
@@ -126,18 +127,22 @@ impl ffi::PersonalReportModel {
 
     fn start_batch(mut self: Pin<&mut Self>, project_path: &QString, resume: bool,
         visits: i32, rules: &QString, fallback_komi: &QString,
-        executable: &QString, network: &QString, configuration: &QString) {
+        executable: &QString, network: &QString, configuration: &QString,
+        engine: &QString, remote_name: &QString) {
         if self.rust().batch_busy || self.rust().loading { return; }
         let input = (|| -> anyhow::Result<_> {
             let fallback: f64 = if resume { 6.5 } else { fallback_komi.to_string().trim().parse()? };
             anyhow::ensure!(resume || (fallback.is_finite() && (10..=100000).contains(&visits)), "Invalid analysis settings");
+            let selection = crate::app::KataGoSelection { executable, model: network, config: configuration, engine, remote_name };
             let config = if resume { None } else {
-                Some(crate::app::review_configuration(executable, network, configuration).map_err(anyhow::Error::msg)?)
+                Some(crate::app::review_configuration(&selection).map_err(anyhow::Error::msg)?)
             };
+            // A saved remote queue resumes with the remote engine selected now.
+            let remote = if resume { crate::app::selected_remote_engine(executable, engine, remote_name) } else { None };
             let working = crate::app::katago_working_directory().map_err(anyhow::Error::msg)?;
-            Ok((fallback, config, working))
+            Ok((fallback, config, remote, working))
         })();
-        let (fallback, config, working) = match input {
+        let (fallback, config, remote, working) = match input {
             Ok(v) => v,
             Err(error) => { self.as_mut().set_batch_status(QString::from(format!("Cannot start: {error:#}"))); return; }
         };
@@ -165,7 +170,14 @@ impl ffi::PersonalReportModel {
                     bermuda::personal_batch::create_selected_with_limit(&project, &analysis, config.as_ref().unwrap(),
                         visits as u64, &rules, fallback, &stop, &selected, limit)?
                 };
-                let config = bermuda::personal_batch::configuration(&batch, &working, config.as_ref())?;
+                let queue_is_remote = batch.jobs.get(batch.completed).is_some_and(|job| job.provenance.remote.is_some());
+                let current = match (config, remote) {
+                    (Some(config), _) => Some(config),
+                    (None, Some(Ok(remote))) => Some(remote),
+                    (None, Some(Err(error))) if queue_is_remote => anyhow::bail!(error),
+                    _ => None,
+                };
+                let config = bermuda::personal_batch::configuration(&batch, &working, current.as_ref())?;
                 let mut timing = None;
                 bermuda::personal_batch::run(&project, batch, &analysis, &config, &stop, |index,total,run| {
                     let now = std::time::Instant::now();

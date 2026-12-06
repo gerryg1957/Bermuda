@@ -40,7 +40,7 @@ fn main() {
             .qml_file("src/qml/GoBoard.qml")
             .qml_file("src/qml/ReplyInfluenceAnalysis.qml"),
     )
-    .qrc_resources(["src/qml/assets/lgc-logo.png", "src/qml/FilePaths.js", "src/qml/SnapshotTrends.js", "src/qml/LiveTrends.js", "src/qml/MoveMap.js", "src/qml/PreviousMatch.js"])
+    .qrc_resources(["src/qml/assets/lgc-logo.png", "src/qml/FilePaths.js", "src/qml/SnapshotTrends.js", "src/qml/LiveTrends.js", "src/qml/MoveMap.js", "src/qml/PreviousMatch.js", "src/qml/KataGoEngine.js"])
     .include_dir("src")
     .file("src/app.rs")
     .file("src/database_operation_model.rs")

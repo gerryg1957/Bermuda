@@ -156,6 +156,82 @@ Bermuda should be able to distinguish:
 
 Old analysis need not automatically be deleted. It may be useful historically and reanalysis of a large corpus may be expensive.
 
+## Remote engines and engine identity
+
+Implemented. Every engine is asked for its version with KataGo's own
+`query_version` action when it starts, and the reported KataGo version is
+recorded with the analysis. An engine that does not answer still works, with no
+version recorded.
+
+A local engine's analysis is identified, as before, by the SHA-256 of the
+engine, network and analysis configuration files.
+
+A **remote engine** (`KataGoEngine::Remote`) is a program that runs KataGo
+elsewhere and speaks its analysis protocol on standard input and output: an SSH
+wrapper, or a forwarder to a cloud GPU. Bermuda starts it with
+`analysis -override-config reportAnalysisWinratesAs=BLACK`, without `-model` or
+`-config`, and identifies it by what it reports, as its files are elsewhere.
+
+### The identity convention
+
+A program that knows which engine it reaches may add an `identity` section to
+KataGo's answer to `query_version`:
+
+```json
+{"id":"bermuda-identify","action":"query_version","version":"1.18.1","git_hash":"…",
+ "identity":{
+   "network":"kata1-b18c384nbt-s9996604416-d4316597426",
+   "network_sha256":"…",
+   "analysis_config_sha256":"…",
+   "forwarder":"katago-remote 0.2.0",
+   "server_revision":"0a9470bd25bc"}}
+```
+
+- `network` and `network_sha256` are required for the section to be used:
+  the network's name and the SHA-256 of its file. Without them the section is
+  ignored.
+- `analysis_config_sha256` is recommended: the SHA-256 of the analysis
+  configuration KataGo was started with.
+- `forwarder` is optional: the forwarding program's name and version.
+- Any other fields are kept as reported, for display.
+
+A plain SSH wrapper passes KataGo's answer through unchanged, without the
+section. Applications that do not know the section ignore it.
+
+### What identifies remote analysis
+
+| | Engine reports `identity` | Engine does not |
+|---|---|---|
+| Engine | KataGo version | KataGo version |
+| Network | `network_sha256` | the user's name for the engine |
+| Configuration | `analysis_config_sha256` (empty if absent) | empty |
+
+The program's path, `forwarder`, other reported fields, and the engine's name
+when the engine reports `identity`, are recorded but do not identify the
+analysis. So moving or updating the forwarding program does not hide earlier
+analysis, while a different KataGo version, network or configuration starts
+new analysis. Earlier analysis is kept and still shown, as saved reviews are
+opened regardless of engine identity.
+
+A remote engine is identified only once it answers, so Bermuda starts it
+first, identifies the analysis, loads saved results and then analyses with the
+same engine, closing it at once if nothing is left to do. Resuming a My Games
+queue or deepening a candidate uses the remote engine selected now, wherever
+its program is, and refuses to continue if its identity differs from the
+stored one.
+
+An engine is identified once per process. A forwarder that reconnects by itself
+must not silently reach a different engine: it should fail the session instead,
+so that Bermuda reports an error and the next analysis is identified afresh.
+
+### One analysis at a time
+
+Some remote engines serve one analysis session at a time. Bermuda runs at most
+one analysis at a time: analysis controls are disabled while the active
+controller is busy, the My Games batch runs under a modal dialog and releases
+other engines first, and the modal KataGo setup dialog closes its own engine.
+A future background-analysis feature should keep this.
+
 ## Metrics
 
 Bermuda should retain KataGo's underlying numerical information where useful rather than storing only labels such as "mistake".

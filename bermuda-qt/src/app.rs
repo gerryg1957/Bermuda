@@ -340,12 +340,14 @@ mod ffi {
         #[qinvokable]
         #[cxx_name = "analyseWholeGame"]
         fn analyse_whole_game(self: Pin<&mut BermudaApp>, visits: i32, komi: &QString,
-            rules: &QString, executable: &QString, model: &QString, config: &QString) -> bool;
+            rules: &QString, executable: &QString, model: &QString, config: &QString,
+            engine: &QString, remote_name: &QString) -> bool;
 
         #[qinvokable]
         #[cxx_name = "analysePositionForReview"]
         fn analyse_position_for_review(self: Pin<&mut BermudaApp>, visits: i32, komi: &QString,
-            rules: &QString, executable: &QString, model: &QString, config: &QString) -> bool;
+            rules: &QString, executable: &QString, model: &QString, config: &QString,
+            engine: &QString, remote_name: &QString) -> bool;
 
         #[qinvokable]
         #[cxx_name = "openLatestSavedAnalysis"]
@@ -373,11 +375,13 @@ mod ffi {
 
         #[qinvokable]
         #[cxx_name = "deepenWholeGameCandidate"]
-        fn deepen_whole_game_candidate(self: Pin<&mut BermudaApp>, turn: i32, candidate: i32, visits: i32) -> bool;
+        fn deepen_whole_game_candidate(self: Pin<&mut BermudaApp>, turn: i32, candidate: i32, visits: i32,
+            executable: &QString, engine: &QString, remote_name: &QString) -> bool;
 
         #[qinvokable]
         #[cxx_name = "analyseReviewMove"]
-        fn analyse_review_move(self: Pin<&mut BermudaApp>, turn: i32, x: i32, y: i32, visits: i32) -> bool;
+        fn analyse_review_move(self: Pin<&mut BermudaApp>, turn: i32, x: i32, y: i32, visits: i32,
+            executable: &QString, engine: &QString, remote_name: &QString) -> bool;
 
         #[qinvokable]
         #[cxx_name = "analyseCurrentPosition"]
@@ -388,6 +392,8 @@ mod ffi {
             saved_executable: &QString,
             saved_model: &QString,
             saved_config: &QString,
+            saved_engine: &QString,
+            saved_remote_name: &QString,
         ) -> bool;
 
         #[qinvokable]
@@ -2850,15 +2856,20 @@ impl ffi::BermudaApp {
         self.as_mut().set_whole_game_status(QString::from(status));
     }
 
-    fn deepen_whole_game_candidate(mut self: Pin<&mut Self>, turn: i32, candidate: i32, visits: i32) -> bool {
+    fn deepen_whole_game_candidate(mut self: Pin<&mut Self>, turn: i32, candidate: i32, visits: i32,
+        executable: &QString, engine: &QString, remote_name: &QString) -> bool {
         let selected = self.as_ref().get_ref().checked_whole_game_candidate(turn, candidate);
         match selected {
-            Ok((_, selected, _)) => self.start_candidate_investigation(turn, selected.vertex, visits),
+            Ok((_, selected, _)) => {
+                let remote = selected_remote_engine(executable, engine, remote_name);
+                self.start_candidate_investigation(turn, selected.vertex, visits, remote)
+            }
             Err(error) => { self.as_mut().set_error_message(QString::from(error)); false }
         }
     }
 
-    fn analyse_review_move(mut self: Pin<&mut Self>, turn: i32, x: i32, y: i32, visits: i32) -> bool {
+    fn analyse_review_move(mut self: Pin<&mut Self>, turn: i32, x: i32, y: i32, visits: i32,
+        executable: &QString, engine: &QString, remote_name: &QString) -> bool {
         let vertex = (|| -> Result<AnalysisVertex, String> {
             if !self.whole_game_matches_loaded() { return Err("Open the analysed game and line first".into()); }
             let doc = self.rust().loaded_document.as_ref().ok_or("No game loaded")?;
@@ -2870,12 +2881,17 @@ impl ffi::BermudaApp {
             Ok(AnalysisVertex::Point(bermuda::katago::AnalysisPoint { x: x as u8, y: (size - 1 - y) as u8 }))
         })();
         match vertex {
-            Ok(vertex) => self.start_candidate_investigation(turn, vertex, visits),
+            Ok(vertex) => {
+                let remote = selected_remote_engine(executable, engine, remote_name);
+                self.start_candidate_investigation(turn, vertex, visits, remote)
+            }
             Err(error) => { self.as_mut().set_error_message(QString::from(error)); false }
         }
     }
 
-    fn start_candidate_investigation(mut self: Pin<&mut Self>, turn: i32, vertex: AnalysisVertex, visits: i32) -> bool {
+    /// `remote` is the remote engine selected in KataGo setup, if one is.
+    fn start_candidate_investigation(mut self: Pin<&mut Self>, turn: i32, vertex: AnalysisVertex, visits: i32,
+        remote: Option<Result<KataGoConfiguration, String>>) -> bool {
         self.as_mut().set_error_message(QString::default());
         let input = (|| -> Result<_, String> {
             if self.rust().whole_game_busy { return Err("Pause the current analysis first".into()); }
@@ -2896,11 +2912,7 @@ impl ffi::BermudaApp {
             let provenance: bermuda::game_analysis::Provenance = serde_json::from_value(report["provenance"].clone())
                 .map_err(|e| e.to_string())?;
             let working = katago_working_directory()?;
-            // Remote engines are offered in KataGo setup in a later change.
-            let current: Option<&KataGoConfiguration> = None;
-            let config = bermuda::game_analysis::configuration_for_run(&provenance, current, &working).ok_or_else(|| format!(
-                "This analysis was made with the remote engine \"{}\". Choose it in Set up KataGo to deepen a candidate.",
-                provenance.remote.as_ref().map(|remote| remote.name.as_str()).unwrap_or_default()))?;
+            let config = candidate_configuration(&provenance, remote, &working)?;
             Ok((run_id, vertex, config, working.join("game-analysis.sqlite3")))
         })();
         let (run_id, vertex, config, path) = match input {
@@ -2996,18 +3008,22 @@ impl ffi::BermudaApp {
     }
 
     fn analyse_whole_game(self: Pin<&mut Self>, visits: i32, komi: &QString,
-        rules: &QString, executable: &QString, model: &QString, config: &QString) -> bool {
-        self.start_review_analysis(visits, komi, rules, executable, model, config, None)
+        rules: &QString, executable: &QString, model: &QString, config: &QString,
+        engine: &QString, remote_name: &QString) -> bool {
+        let selection = KataGoSelection { executable, model, config, engine, remote_name };
+        self.start_review_analysis(visits, komi, rules, selection, None)
     }
 
     fn analyse_position_for_review(self: Pin<&mut Self>, visits: i32, komi: &QString,
-        rules: &QString, executable: &QString, model: &QString, config: &QString) -> bool {
+        rules: &QString, executable: &QString, model: &QString, config: &QString,
+        engine: &QString, remote_name: &QString) -> bool {
         let turn = self.rust().move_number.max(0) as u32;
-        self.start_review_analysis(visits, komi, rules, executable, model, config, Some(turn))
+        let selection = KataGoSelection { executable, model, config, engine, remote_name };
+        self.start_review_analysis(visits, komi, rules, selection, Some(turn))
     }
 
     fn start_review_analysis(mut self: Pin<&mut Self>, visits: i32, komi: &QString,
-        rules: &QString, executable: &QString, model: &QString, config: &QString, focus_turn: Option<u32>) -> bool {
+        rules: &QString, selection: KataGoSelection, focus_turn: Option<u32>) -> bool {
         if self.rust().whole_game_busy { return false; }
         let input = (|| -> Result<_, String> {
             if !(10..=100_000).contains(&visits) { return Err("Visits must be between 10 and 100000".into()); }
@@ -3017,7 +3033,7 @@ impl ffi::BermudaApp {
             if !["japanese", "chinese", "aga", "tromp-taylor"].contains(&rules.as_str()) { return Err("Select analysis rules".into()); }
             let doc = self.rust().loaded_document.as_ref().ok_or("No game loaded")?;
             let position = analysis_position_from_states(&doc.positions, doc.positions.len().saturating_sub(1)).map_err(|e| e.to_string())?;
-            let configuration = review_configuration(executable, model, config)?;
+            let configuration = review_configuration(&selection)?;
             let working = configuration.working_directory.clone();
             let request = AnalysisRequest { id: String::new(), board_size: position.board_size,
                 rules, komi, initial_stones: position.initial_stones.clone(), initial_player: position.initial_player,
@@ -3079,6 +3095,8 @@ impl ffi::BermudaApp {
         saved_executable: &QString,
         saved_model: &QString,
         saved_config: &QString,
+        saved_engine: &QString,
+        saved_remote_name: &QString,
     ) -> bool {
         if self.rust().whole_game_busy {
             self.as_mut().set_error_message(QString::from("Pause whole-game analysis before analysing a position"));
@@ -3151,12 +3169,20 @@ impl ffi::BermudaApp {
                 (position, move_number)
             };
 
-            let executable = katago_executable_path(saved_executable)?;
+            let remote_name = remote_engine_name(saved_engine, saved_remote_name)?;
 
-            let model = configured_katago_file("BERMUDA_KATAGO_MODEL", saved_model, "model")?;
+            let executable = match remote_name {
+                Some(_) => remote_program_path(saved_executable)?,
+                None => katago_executable_path(saved_executable)?,
+            };
 
-            let config =
-                configured_katago_file("BERMUDA_KATAGO_CONFIG", saved_config, "configuration")?;
+            let files = match remote_name {
+                Some(_) => None,
+                None => Some((
+                    configured_katago_file("BERMUDA_KATAGO_MODEL", saved_model, "model")?,
+                    configured_katago_file("BERMUDA_KATAGO_CONFIG", saved_config, "configuration")?,
+                )),
+            };
 
             let working_directory = katago_working_directory()?;
 
@@ -3167,8 +3193,16 @@ impl ffi::BermudaApp {
                 )
             })?;
 
-            let configuration =
-                KataGoConfiguration::new(executable, model, config, &working_directory);
+            let configuration = match (files, remote_name) {
+                (Some((model, config)), _) => {
+                    KataGoConfiguration::new(executable, model, config, &working_directory)
+                }
+                (None, name) => KataGoConfiguration::remote(
+                    executable,
+                    name.unwrap_or_default(),
+                    &working_directory,
+                ),
+            };
 
             let expected_player = position.current_player;
 
@@ -5611,6 +5645,22 @@ fn katago_executable_path(saved_value: &QString) -> Result<PathBuf, String> {
     validate_katago_file(path, "saved KataGo executable")
 }
 
+/// A remote engine's program, as saved: it must be chosen, and the
+/// BERMUDA_KATAGO_* overrides, which describe your own installation, don't
+/// apply to it.
+fn remote_program_path(saved_value: &QString) -> Result<PathBuf, String> {
+    let saved = saved_value.to_string();
+    let saved = saved.trim();
+    if saved.is_empty() {
+        return Err("Choose the remote engine's program in Set up KataGo".to_owned());
+    }
+    let path = PathBuf::from(saved);
+    if path.components().count() == 1 && !path.is_absolute() {
+        return Ok(path);
+    }
+    validate_katago_file(path, "remote engine program")
+}
+
 fn configured_katago_file(
     variable: &str,
     saved_value: &QString,
@@ -6730,6 +6780,106 @@ mod katago_setup_tests {
         let invalid = AnalysisVertex::Point(AnalysisPoint { x: 0, y: 19 });
         assert!(analysis_vertex_name(&invalid, 19).is_err());
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn why_not_this_uses_the_selected_remote_engine_for_a_remote_run() {
+        use bermuda::game_analysis::{
+            AnalysisStore, analyse_candidate, analyse_game_with, identify_run,
+        };
+        use std::{os::unix::fs::PermissionsExt, sync::atomic::AtomicBool};
+        let temp = tempfile::tempdir().unwrap();
+        let program = temp.path().join("forwarder");
+        fs::write(&program, r#"#!/usr/bin/env python3
+import sys,json
+for line in sys.stdin:
+ r=json.loads(line)
+ if r.get('action')=='query_version':
+  print(json.dumps({'id':r['id'],'action':'query_version','version':'1.18.1','identity':{'network':'kata1-b18','network_sha256':'net'}}),flush=True)
+  continue
+ if r.get('action'): continue
+ turn=len(r['moves'])
+ print(json.dumps({'id':r['id'],'turnNumber':turn,'isDuringSearch':False,'rootInfo':{'currentPlayer':'B' if turn%2==0 else 'W','visits':r['maxVisits'],'scoreLead':1,'winrate':0.5},'moveInfos':[{'move':'pass','visits':r['maxVisits'],'scoreLead':1,'winrate':0.5,'pv':['pass']}]}),flush=True)
+"#).unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        let moved = temp.path().join("moved-forwarder");
+        fs::copy(&program, &moved).unwrap();
+        let selected = |path: &Path| {
+            remote_engine_in(
+                &QString::from(path.to_str().unwrap()),
+                &QString::from("cloud"),
+                temp.path(),
+            )
+        };
+
+        // A remote analysis of position 1.
+        let config = selected(&program).unwrap();
+        let request = AnalysisRequest {
+            id: String::new(),
+            board_size: 19,
+            rules: "japanese".into(),
+            komi: 6.5,
+            initial_stones: vec![],
+            initial_player: Colour::Black,
+            moves: vec![
+                bermuda::AnalysisMove {
+                    colour: Colour::Black,
+                    vertex: AnalysisVertex::Pass,
+                },
+                bermuda::AnalysisMove {
+                    colour: Colour::White,
+                    vertex: AnalysisVertex::Pass,
+                },
+            ],
+            max_visits: 10,
+        };
+        let stop = AtomicBool::new(false);
+        let store = AnalysisStore::open(&temp.path().join("analysis.sqlite3")).unwrap();
+        let (run, engine) = identify_run(request, "Game".into(), &config, &stop, Some(1)).unwrap();
+        let run = analyse_game_with(run, engine, &config, &store, &stop, |_, _| true).unwrap();
+        assert!(run.complete());
+
+        // Why not this, with the remote engine selected (its program has moved).
+        let config =
+            candidate_configuration(&run.provenance, Some(selected(&moved)), temp.path()).unwrap();
+        assert_eq!(config.executable, moved.canonicalize().unwrap());
+        let refined = analyse_candidate(
+            &run.run_id,
+            1,
+            AnalysisVertex::Pass,
+            100,
+            &config,
+            &store,
+            &stop,
+        )
+        .unwrap();
+        assert_eq!(refined.refinements[0].candidate.visits, 100);
+
+        // With a local engine selected, or the remote engine's program missing.
+        assert_eq!(
+            candidate_configuration(&run.provenance, None, temp.path()).unwrap_err(),
+            "This analysis was made with the remote engine \"cloud\". Choose it in Set up KataGo to deepen a candidate."
+        );
+        let missing = temp.path().join("missing");
+        assert!(
+            candidate_configuration(&run.provenance, Some(selected(&missing)), temp.path())
+                .is_err()
+        );
+        assert_eq!(
+            remote_engine_in(
+                &QString::from(program.to_str().unwrap()),
+                &QString::from(" "),
+                temp.path()
+            )
+            .unwrap_err(),
+            "Give the remote engine a name in Set up KataGo"
+        );
+        assert_eq!(
+            remote_engine_in(&QString::from(" "), &QString::from("cloud"), temp.path())
+                .unwrap_err(),
+            "Choose the remote engine's program in Set up KataGo"
+        );
+    }
 }
 
 impl Drop for BermudaAppRust {
@@ -6740,8 +6890,101 @@ impl Drop for BermudaAppRust {
     }
 }
 
-pub(crate) fn review_configuration(executable: &QString, model: &QString, config: &QString) -> Result<KataGoConfiguration, String> {
-    let mut executable = katago_executable_path(executable)?;
+/// The KataGo setup saved by QML: local files, or a remote engine when
+/// `engine` is "remote" (an absent setting means local).
+pub(crate) struct KataGoSelection<'a> {
+    pub executable: &'a QString,
+    pub model: &'a QString,
+    pub config: &'a QString,
+    pub engine: &'a QString,
+    pub remote_name: &'a QString,
+}
+
+/// The user's name for the selected remote engine, or `None` for a local engine.
+fn remote_engine_name(engine: &QString, remote_name: &QString) -> Result<Option<String>, String> {
+    if engine.to_string().trim() != "remote" {
+        return Ok(None);
+    }
+    let name = remote_name.to_string().trim().to_owned();
+    if name.is_empty() {
+        return Err("Give the remote engine a name in Set up KataGo".into());
+    }
+    Ok(Some(name))
+}
+
+/// The remote engine selected in KataGo setup, if one is, for resuming or
+/// deepening remote analysis. Its program may have moved since.
+pub(crate) fn selected_remote_engine(
+    executable: &QString,
+    engine: &QString,
+    remote_name: &QString,
+) -> Option<Result<KataGoConfiguration, String>> {
+    if engine.to_string().trim() != "remote" {
+        return None;
+    }
+    Some(katago_working_directory().and_then(|working| {
+        fs::create_dir_all(&working).map_err(|e| e.to_string())?;
+        remote_engine_in(executable, remote_name, &working)
+    }))
+}
+
+fn remote_engine_in(
+    executable: &QString,
+    remote_name: &QString,
+    working: &Path,
+) -> Result<KataGoConfiguration, String> {
+    let (empty, engine) = (QString::default(), QString::from("remote"));
+    selected_configuration(
+        &KataGoSelection {
+            executable,
+            model: &empty,
+            config: &empty,
+            engine: &engine,
+            remote_name,
+        },
+        working,
+    )
+}
+
+/// The engine for a deeper candidate search: a local run's own files, as
+/// before, or the remote engine selected now for a remote run. Whether it is
+/// still the same engine is checked when it has been identified.
+pub(crate) fn candidate_configuration(
+    provenance: &bermuda::game_analysis::Provenance,
+    remote: Option<Result<KataGoConfiguration, String>>,
+    working: &Path,
+) -> Result<KataGoConfiguration, String> {
+    let current = match (&provenance.remote, remote) {
+        (Some(_), Some(selected)) => Some(selected?),
+        _ => None,
+    };
+    let name = provenance
+        .remote
+        .as_ref()
+        .map(|remote| remote.name.as_str())
+        .unwrap_or_default();
+    bermuda::game_analysis::configuration_for_run(provenance, current.as_ref(), working).ok_or_else(
+        || {
+            format!(
+                "This analysis was made with the remote engine \"{name}\". \
+                 Choose it in Set up KataGo to deepen a candidate."
+            )
+        },
+    )
+}
+
+pub(crate) fn review_configuration(selection: &KataGoSelection) -> Result<KataGoConfiguration, String> {
+    let working = katago_working_directory()?;
+    fs::create_dir_all(&working).map_err(|e| e.to_string())?;
+    selected_configuration(selection, &working)
+}
+
+fn selected_configuration(selection: &KataGoSelection, working: &Path) -> Result<KataGoConfiguration, String> {
+    let remote_name = remote_engine_name(selection.engine, selection.remote_name)?;
+    let mut executable = match remote_name {
+        Some(_) => remote_program_path(selection.executable)?,
+        None => katago_executable_path(selection.executable)?,
+    };
     if !executable.is_absolute() && executable.components().count() == 1 {
         let name = executable.clone();
         executable = env::split_paths(&env::var_os("PATH").unwrap_or_default())
@@ -6752,11 +6995,12 @@ pub(crate) fn review_configuration(executable: &QString, model: &QString, config
                 paths
             }).find(|p| p.is_file()).ok_or("KataGo executable was not found on PATH")?;
     }
-    let working = katago_working_directory()?;
-    fs::create_dir_all(&working).map_err(|e| e.to_string())?;
-    let configuration = KataGoConfiguration::new(
-        executable.canonicalize().map_err(|e| e.to_string())?,
-        configured_katago_file("BERMUDA_KATAGO_MODEL", model, "model")?.canonicalize().map_err(|e| e.to_string())?,
-        configured_katago_file("BERMUDA_KATAGO_CONFIG", config, "configuration")?.canonicalize().map_err(|e| e.to_string())?, &working);
+    let executable = executable.canonicalize().map_err(|e| e.to_string())?;
+    if let Some(name) = remote_name {
+        return Ok(KataGoConfiguration::remote(executable, name, working));
+    }
+    let configuration = KataGoConfiguration::new(executable,
+        configured_katago_file("BERMUDA_KATAGO_MODEL", selection.model, "model")?.canonicalize().map_err(|e| e.to_string())?,
+        configured_katago_file("BERMUDA_KATAGO_CONFIG", selection.config, "configuration")?.canonicalize().map_err(|e| e.to_string())?, working);
     Ok(configuration)
 }

@@ -10,6 +10,9 @@ Frame {
     property string executable: ""
     property string network: ""
     property string configuration: ""
+    // The KataGo engine choice: "remote" with its name, or local.
+    property string engine: ""
+    property string remoteName: ""
     property int visitBudget: 200
     property string komi: "6.5"
     property int selectedTurn: 0
@@ -64,7 +67,7 @@ Frame {
         pendingWhyTurn = selectedTurn
         deeperRequested = true
         startError = ""
-        if (controller.analyseReviewMove(selectedTurn, x, y, deeperVisits.value)) {
+        if (controller.analyseReviewMove(selectedTurn, x, y, deeperVisits.value, executable, engine, remoteName)) {
             investigatingMove = currentResult.current_player + " " + vertexName(vertex)
             choosingOwnMove = false
         }
@@ -275,8 +278,8 @@ Frame {
         startError = ""
         if (positionOnly) selectedTurn = controller.move_number
         const ok = positionOnly
-            ? controller.analysePositionForReview(visits.value, komiInput.text, rules.currentText, executable, network, configuration)
-            : controller.analyseWholeGame(visits.value, komiInput.text, rules.currentText, executable, network, configuration)
+            ? controller.analysePositionForReview(visits.value, komiInput.text, rules.currentText, executable, network, configuration, engine, remoteName)
+            : controller.analyseWholeGame(visits.value, komiInput.text, rules.currentText, executable, network, configuration, engine, remoteName)
         if (!ok) startError = controller.whole_game_status
         contextRevision++
     }
@@ -655,7 +658,8 @@ Frame {
                                 panel.deeperRequested = true
                                 panel.startError = ""
                                 if (!panel.controller.deepenWholeGameCandidate(panel.selectedTurn,
-                                        panel.chosenCandidate.sourceIndex, deeperVisits.value))
+                                        panel.chosenCandidate.sourceIndex, deeperVisits.value,
+                                        panel.executable, panel.engine, panel.remoteName))
                                     panel.startError = panel.controller.error_message
                             }
                         }

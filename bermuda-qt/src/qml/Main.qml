@@ -7,6 +7,7 @@ import org.kde.kirigami as Kirigami
 import org.bermuda.app
 import "FilePaths.js" as FilePaths
 import "PreviousMatch.js" as PreviousMatch
+import "KataGoEngine.js" as KataGoEngine
 
 ApplicationWindow {
     id: root
@@ -124,19 +125,23 @@ ApplicationWindow {
 
         property var environment: ({})
         property bool guided: true
+        // Remote engine: a program that runs KataGo elsewhere (not guided).
+        property bool remote: false
         property bool showInstallOptions: false
         property string hardwareReport: ""
         property bool showHardwareReport: false
         property int benchmarkStep: -1
         property var benchmarkRows: []
         property int testGeneration: 0
-        readonly property bool hasSavedSetup:
-            katagoSettings.model.length > 0 || fromEnvironment("model")
+        readonly property bool savedRemote: KataGoEngine.isRemote(katagoSettings.engine)
+        // A saved local setup, for Guided setup; a saved remote engine opens as Remote engine.
+        readonly property bool hasSavedSetup: fromEnvironment("model")
+            || (!savedRemote && katagoSettings.model.length > 0)
         readonly property bool benchmarking: benchmarkStep >= 0
         property bool guidedTest: false
         property bool guidedSaved: false
         property bool guidedDownloaded: false
-        readonly property bool selectedAppImage: !guided
+        readonly property bool selectedAppImage: !guided && !remote
             && katagoSetupController.isKataGoAppImage(katagoExecutableField.text)
         property var installPlan: ({"available": false, "description": ""})
         property string testedSelection: ""
@@ -144,13 +149,19 @@ ApplicationWindow {
         property bool testPending: false
         property double testStartedAt: 0
         property string testElapsed: ""
+        readonly property bool readyToTest: remote
+            ? katagoRemoteProgramField.text.trim().length > 0
+              && katagoRemoteNameField.text.trim().length > 0
+            : !selectedAppImage && katagoModelField.text.trim().length > 0
         readonly property bool busy: katagoSetupController.katago_analysis_in_progress
                                      || katagoSetupController.katago_installing || benchmarking
 
         function saveSelection() {
-            if (!fromEnvironment("executable")) katagoSettings.executable = katagoExecutableField.text
-            if (!fromEnvironment("model")) katagoSettings.model = katagoModelField.text
-            if (!fromEnvironment("config")) katagoSettings.config = katagoConfigField.text
+            // Saving one kind keeps the other's settings for switching back.
+            KataGoEngine.save(katagoSettings, environment, remote, {
+                executable: katagoExecutableField.text, model: katagoModelField.text,
+                config: katagoConfigField.text, remoteExecutable: katagoRemoteProgramField.text,
+                remoteName: katagoRemoteNameField.text })
             workspaceGameController.releaseKataGo()
             josekiSearchController.releaseKataGo()
         }
@@ -158,10 +169,16 @@ ApplicationWindow {
             guidedDownloaded = false
             guidedSaved = false
             guidedTest = false
-            katagoExecutableField.text = fromEnvironment("executable") ? environment.executable : katagoSettings.executable
-            katagoModelField.text = fromEnvironment("model") ? environment.model : katagoSettings.model
-            katagoConfigField.text = fromEnvironment("config") ? environment.config : katagoSettings.config
+            const saved = KataGoEngine.load(katagoSettings, environment)
+            katagoExecutableField.text = saved.executable
+            katagoModelField.text = saved.model
+            katagoConfigField.text = saved.config
+            katagoRemoteProgramField.text = saved.remoteExecutable
+            katagoRemoteNameField.text = saved.remoteName
         }
+        // The engine choice passed with each analysis request.
+        function engineSetting() { return remote ? "remote" : "local" }
+        function programPath() { return remote ? katagoRemoteProgramField.text : katagoExecutableField.text }
         function refreshHardware() {
             showHardwareReport = true
             hardwareReport = katagoSetupController.kataGoHardwareReport()
@@ -171,7 +188,7 @@ ApplicationWindow {
             guidedTest = false
             // A speed sample does not invalidate a successful setup test.
             invalidate(true)
-            if (!prepareConfig()) return
+            if (!remote && !prepareConfig()) return
             workspaceGameController.releaseKataGo()
             josekiSearchController.releaseKataGo()
             katagoSetupController.releaseKataGo()
@@ -200,7 +217,8 @@ ApplicationWindow {
             statusText = benchmarkStep === 0 ? qsTr("Preparing the engine (not timed in the speed results)…")
                 : qsTr("Speed test: position %1 of 3, up to 100 visits…").arg(benchmarkStep)
             if (katagoSetupController.analyseCurrentPosition(benchmarkStep === 0 ? 10 : 100, "6.5",
-                    katagoExecutableField.text, katagoModelField.text, katagoConfigField.text)) {
+                    programPath(), katagoModelField.text, katagoConfigField.text,
+                    engineSetting(), katagoRemoteNameField.text)) {
                 katagoSetupTimer.restart()
             } else stopTest(katagoSetupController.error_message)
         }
@@ -257,8 +275,8 @@ ApplicationWindow {
         }
 
         function selectionKey() {
-            return JSON.stringify([katagoExecutableField.text,
-                                   katagoModelField.text, katagoConfigField.text])
+            return KataGoEngine.selectionKey(remote, programPath(), katagoModelField.text,
+                                             katagoConfigField.text, katagoRemoteNameField.text)
         }
         function invalidate(keepTestedSelection) {
             testGeneration++
@@ -271,20 +289,27 @@ ApplicationWindow {
         }
         // What the tested engine reported for KataGo's version query, if anything.
         function engineReport() {
-            let reported = {}
-            try { reported = JSON.parse(katagoSetupController.katago_engine_json || "{}") }
-            catch (error) { return "" }
-            return reported.version ? "\n" + qsTr("KataGo %1").arg(reported.version) : ""
+            const reported = KataGoEngine.reported(katagoSetupController.katago_engine_json)
+            const version = reported.version ? qsTr("KataGo %1").arg(reported.version)
+                                             : qsTr("KataGo version not reported")
+            if (!remote) return reported.version ? "\n" + version : ""
+            return "\n" + (reported.network
+                ? qsTr("%1 · network %2 (reported by the engine)").arg(version).arg(reported.network)
+                : qsTr("%1 · network not reported by the engine: analysis is recorded under the name \"%2\". Give the engine a new name when you change its network.")
+                    .arg(version).arg(katagoRemoteNameField.text.trim()))
         }
         function startTest() {
             invalidate()
-            if (!prepareConfig()) return
+            if (!remote && !prepareConfig()) return
             katagoSetupController.newPosition(19)
             testPending = true
             testStartedAt = Date.now()
-            statusText = qsTr("Testing a 10-visit analysis. First startup may take several minutes while the engine prepares your hardware.")
+            statusText = remote
+                ? qsTr("Testing the remote engine with a 10-visit analysis. Starting it may take a while.")
+                : qsTr("Testing a 10-visit analysis. First startup may take several minutes while the engine prepares your hardware.")
             if (katagoSetupController.analyseCurrentPosition(10, "6.5",
-                    katagoExecutableField.text, katagoModelField.text, katagoConfigField.text)) {
+                    programPath(), katagoModelField.text, katagoConfigField.text,
+                    engineSetting(), katagoRemoteNameField.text)) {
                 katagoSetupTimer.restart()
             } else {
                 testPending = false
@@ -306,7 +331,9 @@ ApplicationWindow {
             guidedTest = false
             guidedDownloaded = false
             environment = JSON.parse(katagoSetupController.kataGoEnvironmentJson())
-            guided = true
+            // A saved remote engine opens as Remote engine, with its program and name.
+            remote = savedRemote
+            guided = !remote
             showInstallOptions = !hasSavedSetup
             benchmarkStep = -1
             katagoSpeed.currentIndex = 0
@@ -365,6 +392,8 @@ ApplicationWindow {
                 } else {
                     katagoSetupDialog.statusText = (katagoSetupDialog.guided
                         ? qsTr("Your saved setup works: KataGo completed an analysis. Settings have not changed.")
+                        : katagoSetupDialog.remote
+                        ? qsTr("The remote engine works: it completed an analysis. Choose Save to use it.")
                         : qsTr("Setup works: KataGo completed an analysis. Choose Save to use these settings."))
                         + katagoSetupDialog.engineReport()
                 }
@@ -400,6 +429,7 @@ ApplicationWindow {
                         enabled: !katagoSetupDialog.busy
                         onClicked: {
                             katagoSetupDialog.guided = true
+                            katagoSetupDialog.remote = false
                             katagoSetupDialog.guidedTest = false
                             katagoSetupDialog.guidedSaved = false
                             katagoSetupDialog.guidedDownloaded = false
@@ -408,10 +438,22 @@ ApplicationWindow {
                     }
                     RadioButton {
                         text: qsTr("Advanced: my own installation")
-                        checked: !katagoSetupDialog.guided
+                        checked: !katagoSetupDialog.guided && !katagoSetupDialog.remote
                         enabled: !katagoSetupDialog.busy
                         onClicked: {
                             katagoSetupDialog.guided = false
+                            katagoSetupDialog.remote = false
+                            katagoSetupDialog.guidedTest = false
+                            katagoSetupDialog.invalidate()
+                        }
+                    }
+                    RadioButton {
+                        text: qsTr("Remote engine")
+                        checked: katagoSetupDialog.remote
+                        enabled: !katagoSetupDialog.busy
+                        onClicked: {
+                            katagoSetupDialog.guided = false
+                            katagoSetupDialog.remote = true
                             katagoSetupDialog.guidedTest = false
                             katagoSetupDialog.invalidate()
                         }
@@ -555,21 +597,29 @@ ApplicationWindow {
                     Layout.fillWidth: true
                     visible: !katagoSetupDialog.guided
                 Label {
+                    visible: !katagoSetupDialog.remote
                     Layout.fillWidth: true
                     wrapMode: Text.WordWrap
                     text: qsTr("Choose your own executable, network and analysis configuration. Bermuda will test them before saving your choices.")
                 }
-                CheckBox { id: katagoGetHelp; text: qsTr("Getting KataGo for the first time") }
                 Label {
-                    visible: katagoGetHelp.checked
+                    visible: katagoSetupDialog.remote
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    text: qsTr("A remote engine is a program on this computer that runs KataGo somewhere else and passes Bermuda's analysis requests to it: for example, a script that runs KataGo on another machine over SSH, or katago-remote for a cloud GPU (Linux only for now). The network and its settings are chosen where KataGo runs, not here.")
+                }
+                CheckBox { id: katagoGetHelp; visible: !katagoSetupDialog.remote; text: qsTr("Getting KataGo for the first time") }
+                Label {
+                    visible: katagoGetHelp.checked && !katagoSetupDialog.remote
                     Layout.fillWidth: true
                     wrapMode: Text.WordWrap
                     textFormat: Text.RichText
                     text: qsTr("1. Download and extract an engine from the <a href='https://github.com/lightvector/KataGo/releases'>official KataGo releases</a>.<br><br>CPU only: choose Eigen (AVX2 if your CPU supports it). NVIDIA: TensorRT or CUDA with the required runtimes. AMD/Intel graphics: OpenCL where supported; Eigen is the CPU fallback. On Mac, see the <a href='https://github.com/lightvector/KataGo#macos'>Homebrew instructions</a>.<br><br>2. Download a compatible model from <a href='https://katagotraining.org/networks/'>KataGo networks</a>. For CPU use, start with a smaller conventional 18- or 20-block network. Check the model's minimum engine version. Keep the network file compressed.<br><br>3. Browse to the files below. Bermuda can create a starting analysis configuration. Test setup before saving. See the <a href='https://github.com/lightvector/KataGo#setting-up-and-running-katago'>official setup guide</a> for driver requirements and tuning.")
                     onLinkActivated: link => Qt.openUrlExternally(link)
                 }
-                Label { text: qsTr("KataGo executable") }
+                Label { visible: !katagoSetupDialog.remote; text: qsTr("KataGo executable") }
                 RowLayout {
+                    visible: !katagoSetupDialog.remote
                     Layout.fillWidth: true
                     TextField {
                         id: katagoExecutableField
@@ -585,6 +635,41 @@ ApplicationWindow {
                         enabled: katagoExecutableField.enabled
                         onClicked: katagoPathPicker.choose("executable")
                     }
+                }
+                Label { visible: katagoSetupDialog.remote; text: qsTr("Program") }
+                RowLayout {
+                    visible: katagoSetupDialog.remote
+                    Layout.fillWidth: true
+                    TextField {
+                        id: katagoRemoteProgramField
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        Layout.preferredWidth: 240
+                        placeholderText: qsTr("The program that runs KataGo elsewhere")
+                        enabled: !katagoSetupDialog.busy
+                        onTextChanged: katagoSetupDialog.invalidate()
+                    }
+                    Button {
+                        text: qsTr("Browse…")
+                        enabled: katagoRemoteProgramField.enabled
+                        onClicked: katagoPathPicker.choose("remote")
+                    }
+                }
+                Label { visible: katagoSetupDialog.remote; text: qsTr("Name") }
+                TextField {
+                    id: katagoRemoteNameField
+                    visible: katagoSetupDialog.remote
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    placeholderText: qsTr("For example: b18 on the desktop")
+                    enabled: !katagoSetupDialog.busy
+                    onTextChanged: katagoSetupDialog.invalidate()
+                }
+                Label {
+                    visible: katagoSetupDialog.remote
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    text: qsTr("Shown with your analysis. If the engine doesn't report which network it runs, Bermuda uses this name to tell its results apart: give it a new name when you change the network.")
                 }
                 Label {
                     visible: katagoSetupDialog.selectedAppImage
@@ -602,7 +687,7 @@ ApplicationWindow {
                     }
                 }
                 Label {
-                    visible: !katagoSetupDialog.guided && katagoSetupController.katago_install_status.length > 0
+                    visible: !katagoSetupDialog.guided && !katagoSetupDialog.remote && katagoSetupController.katago_install_status.length > 0
                     Layout.fillWidth: true
                     wrapMode: Text.WordWrap
                     text: katagoSetupController.katago_install_status
@@ -613,11 +698,13 @@ ApplicationWindow {
                     onClicked: katagoSetupController.cancelKataGoInstall()
                 }
                 Label {
+                    visible: !katagoSetupDialog.remote
                     Layout.fillWidth: true
                     wrapMode: Text.WordWrap
                     text: qsTr("Neural-network file (including a custom network)")
                 }
                 RowLayout {
+                    visible: !katagoSetupDialog.remote
                     Layout.fillWidth: true
                     TextField {
                         id: katagoModelField
@@ -634,9 +721,9 @@ ApplicationWindow {
                         onClicked: katagoPathPicker.choose("model")
                     }
                 }
-                CheckBox { id: katagoAdvanced; text: qsTr("Advanced: analysis configuration") }
+                CheckBox { id: katagoAdvanced; visible: !katagoSetupDialog.remote; text: qsTr("Advanced: analysis configuration") }
                 ColumnLayout {
-                    visible: katagoAdvanced.checked
+                    visible: katagoAdvanced.checked && !katagoSetupDialog.remote
                     Layout.fillWidth: true
                     Label {
                         Layout.fillWidth: true
@@ -662,7 +749,7 @@ ApplicationWindow {
                     }
                 }
                 Label {
-                    visible: Object.keys(katagoSetupDialog.environment).length > 0
+                    visible: Object.keys(katagoSetupDialog.environment).length > 0 && !katagoSetupDialog.remote
                     Layout.fillWidth: true
                     wrapMode: Text.WordWrap
                     text: qsTr("Environment overrides are active for: %1. Those fields show the effective values and are read-only. Remove the corresponding BERMUDA_KATAGO_* variables from your launch environment and restart Bermuda to change them here.")
@@ -692,13 +779,13 @@ ApplicationWindow {
             Button {
                 text: qsTr("Test setup")
                 visible: !katagoSetupDialog.guided
-                enabled: !katagoSetupDialog.busy && !katagoSetupDialog.selectedAppImage && katagoModelField.text.trim().length > 0
+                enabled: !katagoSetupDialog.busy && katagoSetupDialog.readyToTest
                 onClicked: katagoSetupDialog.startTest()
             }
             Button {
                 text: qsTr("Test performance")
                 visible: !katagoSetupDialog.guided
-                enabled: !katagoSetupDialog.busy && !katagoSetupDialog.selectedAppImage && katagoModelField.text.trim().length > 0
+                enabled: !katagoSetupDialog.busy && katagoSetupDialog.readyToTest
                 onClicked: katagoSetupDialog.startBenchmark()
             }
             Button {
@@ -735,6 +822,7 @@ ApplicationWindow {
             destination = field
             title = field === "model" ? qsTr("Choose a KataGo network")
                   : field === "config" ? qsTr("Choose an analysis configuration")
+                  : field === "remote" ? qsTr("Choose the remote engine's program")
                   : qsTr("Choose the KataGo executable")
             nameFilters = field === "model" ? [qsTr("Networks (*.gz *.bin *.txt)"), qsTr("All files (*)")]
                         : field === "config" ? [qsTr("Configurations (*.cfg)"), qsTr("All files (*)")]
@@ -744,6 +832,12 @@ ApplicationWindow {
         onAccepted: {
             const path = root.localPathFromUrl(selectedFile)
             if (destination === "executable") katagoExecutableField.text = path
+            else if (destination === "remote") {
+                katagoRemoteProgramField.text = path
+                // A remote engine's name starts as its program's file name.
+                if (katagoRemoteNameField.text.trim().length === 0)
+                    katagoRemoteNameField.text = KataGoEngine.defaultName(path)
+            }
             else if (destination === "model") katagoModelField.text = path
             else katagoConfigField.text = path
         }
@@ -1197,9 +1291,12 @@ ApplicationWindow {
         width: mainSplitView.width; height: mainSplitView.height
         z: 1001
         projectPath: root.personalProjectPath
-        executable: katagoSettings.executable
+        executable: KataGoEngine.program(katagoSettings.engine, katagoSettings.executable,
+                                         katagoSettings.remote_executable)
         network: katagoSettings.model
         configuration: katagoSettings.config
+        engine: katagoSettings.engine
+        remoteName: katagoSettings.remote_name
         visitBudget: uiSettings.katagoVisitBudget
         reviewTitle: root.reviewFromPersonalReport && !root.navigationHomeVisible
             && wholeGameReview.controller === gameController && wholeGameReview.matchesLoaded
@@ -1305,9 +1402,12 @@ ApplicationWindow {
             else if (root.reviewFromHorrors) { root.reviewFromHorrors = false; root.personalReportActive = true; horrorsDialog.returnToCollection() }
             else if (root.reviewFromPersonalReport) root.openPersonalReport()
         }
-        executable: katagoSettings.executable
+        executable: KataGoEngine.program(katagoSettings.engine, katagoSettings.executable,
+                                         katagoSettings.remote_executable)
         network: katagoSettings.model
         configuration: katagoSettings.config
+        engine: katagoSettings.engine
+        remoteName: katagoSettings.remote_name
         visitBudget: uiSettings.katagoVisitBudget
         onNavigate: function(moveNumber) {
             if (controller === gameController && controller.wholeGameMatchesLoaded())
@@ -3901,6 +4001,11 @@ menuBar: MenuBar {
         property string executable: ""
         property string model: ""
         property string config: ""
+        // "remote" for a program that runs KataGo elsewhere; absent means local.
+        property string engine: ""
+        property string remote_name: ""
+        // A remote engine's program, kept apart from your own KataGo.
+        property string remote_executable: ""
     }
 
     Component.onCompleted: {
