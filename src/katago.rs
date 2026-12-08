@@ -219,6 +219,59 @@ pub enum AnalysisOutcome {
     Terminated,
 }
 
+/// Request id Bermuda uses for KataGo's `query_version` action.
+pub const IDENTIFY_REQUEST_ID: &str = "bermuda-identify";
+
+/// What an engine reported for KataGo's `query_version` action.
+///
+/// An engine that answered with an error (a KataGo too old to know the
+/// action) reports nothing. A program that runs KataGo elsewhere may add an
+/// `identity` section describing the engine at the other end; see
+/// `docs/katago-integration.md`. It is kept only when it names the network
+/// and its SHA-256, and is otherwise treated as absent.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct EngineVersion {
+    pub version: Option<String>,
+    pub git_hash: Option<String>,
+    pub identity: Option<serde_json::Map<String, serde_json::Value>>,
+}
+
+impl EngineVersion {
+    /// Parse a `query_version` answer. Errors from the engine report nothing.
+    pub fn from_reply(json: &str) -> Result<Self> {
+        let value: serde_json::Value =
+            serde_json::from_str(json).context("parsing KataGo version answer")?;
+        if value.get("error").is_some() {
+            return Ok(Self::default());
+        }
+        let text = |key: &str| {
+            value
+                .get(key)
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .map(str::to_owned)
+        };
+        let identity = value
+            .get("identity")
+            .and_then(serde_json::Value::as_object)
+            .filter(|identity| {
+                ["network", "network_sha256"].iter().all(|key| {
+                    identity
+                        .get(*key)
+                        .and_then(serde_json::Value::as_str)
+                        .is_some_and(|text| !text.trim().is_empty())
+                })
+            })
+            .cloned();
+        Ok(Self {
+            version: text("version"),
+            git_hash: text("git_hash"),
+            identity,
+        })
+    }
+}
+
 /// A lightweight handle that may write control messages while another thread
 /// is blocked waiting for an analysis response.
 ///
@@ -254,6 +307,10 @@ pub struct KataGoProcess {
     stdin: Arc<Mutex<Option<ChildStdin>>>,
     responses: Receiver<std::io::Result<String>>,
     reader: Option<JoinHandle<()>>,
+    /// A `query_version` has been sent and not yet answered.
+    identify_pending: bool,
+    /// An answer read while waiting for analysis, not yet collected.
+    identified: Option<EngineVersion>,
 }
 
 impl KataGoProcess {
@@ -313,7 +370,95 @@ impl KataGoProcess {
             stdin: Arc::new(Mutex::new(Some(stdin))),
             responses,
             reader: Some(reader),
+            identify_pending: false,
+            identified: None,
         })
+    }
+
+    /// Ask the engine for its KataGo version without waiting for the answer.
+    ///
+    /// The answer is collected by `identify`, or, if analysis is requested
+    /// first, read while waiting for it and kept for `take_identified`. An
+    /// engine that never answers still analyses normally.
+    pub fn request_identity(&mut self) -> Result<()> {
+        let mut guard = self
+            .stdin
+            .lock()
+            .map_err(|_| anyhow::anyhow!("KataGo stdin mutex is poisoned"))?;
+
+        let stdin = guard.as_mut().context("KataGo stdin is already closed")?;
+
+        writeln!(
+            stdin,
+            "{}",
+            serde_json::json!({"id": IDENTIFY_REQUEST_ID, "action": "query_version"})
+        )
+        .context("writing KataGo version query")?;
+
+        stdin.flush().context("flushing KataGo version query")?;
+        self.identify_pending = true;
+        Ok(())
+    }
+
+    /// Ask the engine for its KataGo version and wait for the answer.
+    pub fn identify(&mut self) -> Result<EngineVersion> {
+        loop {
+            if let Some(version) = self.poll_identity(Duration::from_secs(60))? {
+                return Ok(version);
+            }
+        }
+    }
+
+    /// Ask the engine for its KataGo version, if not yet asked, and wait up
+    /// to `timeout` for the answer, so that callers can check for a pause.
+    pub fn poll_identity(&mut self, timeout: Duration) -> Result<Option<EngineVersion>> {
+        if let Some(version) = self.identified.take() {
+            return Ok(Some(version));
+        }
+        if !self.identify_pending {
+            self.request_identity()?;
+        }
+        let line = match self.responses.recv_timeout(timeout) {
+            Ok(line) => line.context("reading KataGo version answer")?,
+            Err(RecvTimeoutError::Timeout) => return Ok(None),
+            Err(RecvTimeoutError::Disconnected) => {
+                bail!("KataGo closed stdout before answering the version query")
+            }
+        };
+        let line = line.trim();
+        if line.is_empty() {
+            return Ok(None);
+        }
+        if let Some(version) = self.version_answer(line)? {
+            return Ok(Some(version));
+        }
+        let notice: ProtocolNotice =
+            serde_json::from_str(line).context("parsing KataGo protocol message")?;
+        // Only termination acknowledgements may arrive before the answer.
+        if notice.action.as_deref() != Some("terminate") {
+            bail!("KataGo sent an unexpected message while answering the version query");
+        }
+        Ok(None)
+    }
+
+    /// The version answer read while waiting for analysis, if any.
+    pub fn take_identified(&mut self) -> Option<EngineVersion> {
+        self.identified.take()
+    }
+
+    /// Recognise the answer to Bermuda's `query_version`, including an error
+    /// answer from an engine that does not know the action.
+    fn version_answer(&mut self, line: &str) -> Result<Option<EngineVersion>> {
+        if !self.identify_pending {
+            return Ok(None);
+        }
+        let notice: ProtocolNotice =
+            serde_json::from_str(line).context("parsing KataGo protocol message")?;
+        if notice.id.as_deref() != Some(IDENTIFY_REQUEST_ID) {
+            return Ok(None);
+        }
+        self.identify_pending = false;
+        Ok(Some(EngineVersion::from_reply(line)?))
     }
 
     pub fn control(&self) -> KataGoControl {
@@ -375,6 +520,11 @@ impl KataGoProcess {
         };
         let line = line.trim();
         if line.is_empty() { return Ok(None); }
+        // The answer to Bermuda's version query is kept for `take_identified`.
+        if let Some(version) = self.version_answer(line)? {
+            self.identified = Some(version);
+            return Ok(None);
+        }
         let notice: ProtocolNotice = serde_json::from_str(line).context("parsing KataGo protocol message")?;
         if notice.action.as_deref() == Some("terminate") { return Ok(None); }
         let request = notice.id.as_deref().map(|id| {
@@ -993,5 +1143,146 @@ mod tests {
         let vertex = AnalysisVertex::Point(AnalysisPoint { x: 8, y: 0 });
 
         assert_eq!(format_vertex(vertex, 19).unwrap(), "J1");
+    }
+
+    #[test]
+    fn parses_version_answer_with_and_without_identity() {
+        let full = EngineVersion::from_reply(
+            r#"{"id":"bermuda-identify","action":"query_version","version":"1.18.1","git_hash":"abc",
+                "identity":{"network":"kata1-b18","network_sha256":"0123","analysis_config_sha256":"4567",
+                "forwarder":"wrapper 0.2","server_revision":"r1"}}"#,
+        )
+        .expect("parse full answer");
+        assert_eq!(full.version.as_deref(), Some("1.18.1"));
+        assert_eq!(full.git_hash.as_deref(), Some("abc"));
+        let identity = full.identity.expect("identity kept");
+        assert_eq!(identity["network_sha256"], "0123");
+        assert_eq!(identity["server_revision"], "r1");
+
+        let plain = EngineVersion::from_reply(
+            r#"{"id":"bermuda-identify","action":"query_version","version":"1.18.1","git_hash":"abc"}"#,
+        )
+        .expect("parse plain answer");
+        assert_eq!(plain.version.as_deref(), Some("1.18.1"));
+        assert!(plain.identity.is_none());
+
+        // Without the network's hash the section cannot identify anything.
+        let incomplete = EngineVersion::from_reply(
+            r#"{"id":"bermuda-identify","version":"1.18.1","identity":{"network":"kata1-b18","network_sha256":" "}}"#,
+        )
+        .expect("parse incomplete answer");
+        assert_eq!(incomplete.version.as_deref(), Some("1.18.1"));
+        assert!(incomplete.identity.is_none());
+
+        let error = EngineVersion::from_reply(
+            r#"{"id":"bermuda-identify","error":"Unknown action: query_version"}"#,
+        )
+        .expect("parse error answer");
+        assert_eq!(error, EngineVersion::default());
+    }
+
+    /// A fake engine that answers `query_version` with `answer` (JSON, or
+    /// `null` for no answer at all) and analyses any position instantly.
+    #[cfg(unix)]
+    fn fake_engine(directory: &std::path::Path, answer: &str) -> KataGoConfiguration {
+        use std::os::unix::fs::PermissionsExt;
+        let executable = directory.join("engine");
+        std::fs::write(
+            &executable,
+            format!(
+                r#"#!/usr/bin/env python3
+import sys,json
+ANSWER=json.loads({answer:?})
+for line in sys.stdin:
+ r=json.loads(line)
+ if r.get('action')=='query_version':
+  if ANSWER is not None: print(json.dumps(dict(ANSWER,id=r['id'])),flush=True)
+  continue
+ if r.get('action'): continue
+ print(json.dumps({{'id':r['id'],'turnNumber':len(r['moves']),'isDuringSearch':False,'rootInfo':{{'currentPlayer':'B','visits':10,'scoreLead':1,'winrate':0.5}},'moveInfos':[{{'move':'pass','visits':10,'scoreLead':1,'winrate':0.5,'pv':['pass']}}]}}),flush=True)
+"#
+            ),
+        )
+        .expect("write fake engine");
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755))
+            .expect("make fake engine executable");
+        KataGoConfiguration::new(
+            executable,
+            directory.join("model"),
+            directory.join("config"),
+            directory,
+        )
+    }
+
+    #[cfg(unix)]
+    fn empty_board(id: &str) -> AnalysisRequest {
+        AnalysisRequest {
+            id: id.to_owned(),
+            board_size: 19,
+            rules: "japanese".to_owned(),
+            komi: 6.5,
+            initial_stones: Vec::new(),
+            initial_player: Colour::Black,
+            moves: Vec::new(),
+            max_visits: 10,
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn identifies_engine_then_analyses() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let configuration = fake_engine(
+            directory.path(),
+            r#"{"action":"query_version","version":"1.18.1","git_hash":"abc"}"#,
+        );
+        let mut process = KataGoProcess::start(&configuration)?;
+        let version = process.identify()?;
+        assert_eq!(version.version.as_deref(), Some("1.18.1"));
+        assert_eq!(version.git_hash.as_deref(), Some("abc"));
+        assert_eq!(process.analyse(&empty_board("after"))?.id, "after");
+        assert!(process.take_identified().is_none());
+        process.shutdown()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn version_answer_is_collected_while_waiting_for_analysis() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let configuration = fake_engine(
+            directory.path(),
+            r#"{"action":"query_version","version":"1.18.1"}"#,
+        );
+        let mut process = KataGoProcess::start(&configuration)?;
+        process.request_identity()?;
+        assert_eq!(process.analyse(&empty_board("first"))?.id, "first");
+        let version = process.take_identified().expect("answer kept");
+        assert_eq!(version.version.as_deref(), Some("1.18.1"));
+        assert!(version.git_hash.is_none());
+        process.shutdown()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn engines_without_a_version_still_analyse() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+
+        // An engine that never answers the query.
+        let configuration = fake_engine(directory.path(), "null");
+        let mut process = KataGoProcess::start(&configuration)?;
+        process.request_identity()?;
+        assert_eq!(process.analyse(&empty_board("silent"))?.id, "silent");
+        assert!(process.take_identified().is_none());
+        process.shutdown()?;
+
+        // A KataGo too old to know the action answers with an error.
+        let configuration = fake_engine(directory.path(), r#"{"error":"Unknown action"}"#);
+        let mut process = KataGoProcess::start(&configuration)?;
+        assert_eq!(process.identify()?, EngineVersion::default());
+        assert_eq!(process.analyse(&empty_board("old"))?.id, "old");
+        process.request_identity()?;
+        assert_eq!(process.analyse(&empty_board("again"))?.id, "again");
+        assert_eq!(process.take_identified(), Some(EngineVersion::default()));
+        process.shutdown()
     }
 }

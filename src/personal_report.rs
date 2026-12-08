@@ -229,7 +229,7 @@ mod tests {
                 moves: position.moves.clone(), rules: "japanese".into(), komi: 6.5, max_visits: 10 },
             provenance: Provenance { policy: 1, bermuda_version: "test".into(), executable: "missing".into(),
                 engine_sha256: "engine".into(), network: "missing".into(), network_sha256: "network".into(),
-                config: "missing".into(), config_sha256: "config".into(), score_perspective: "Black".into(), created_at: 1 },
+                config: "missing".into(), config_sha256: "config".into(), score_perspective: "Black".into(), created_at: 1, ..Default::default() },
             results: vec![], refinements: vec![],
         })?;
         for (turn, score) in [0.0, -5.0, 1.0].into_iter().enumerate() {

@@ -10,7 +10,8 @@ use std::{
 use anyhow::{Context, Result, anyhow, bail};
 
 use crate::katago::{
-    AnalysisOutcome, AnalysisRequest, KataGoConfiguration, KataGoControl, KataGoProcess,
+    AnalysisOutcome, AnalysisRequest, EngineVersion, KataGoConfiguration, KataGoControl,
+    KataGoProcess,
 };
 
 /// Result produced by the background KataGo worker.
@@ -24,6 +25,9 @@ pub enum KataGoWorkerEvent {
         request_id: String,
         message: String,
     },
+    /// The engine's answer to `query_version`, sent before the first
+    /// analysis event that follows it. Engines that never answer send none.
+    Identified(EngineVersion),
 }
 
 #[derive(Default)]
@@ -87,7 +91,8 @@ pub struct KataGoWorker {
 
 impl KataGoWorker {
     pub fn start(configuration: &KataGoConfiguration) -> Result<Self> {
-        let process = KataGoProcess::start(configuration)?;
+        let mut process = KataGoProcess::start(configuration)?;
+        process.request_identity()?;
         let control = process.control();
 
         let state = Arc::new((Mutex::new(WorkerState::default()), Condvar::new()));
@@ -301,7 +306,17 @@ fn run_worker(
 
         let request_id = request.id.clone();
 
-        let event = match process.analyse_interruptible(&request) {
+        let outcome = process.analyse_interruptible(&request);
+
+        if let Some(version) = process.take_identified()
+            && event_sender
+                .send(KataGoWorkerEvent::Identified(version))
+                .is_err()
+        {
+            break;
+        }
+
+        let event = match outcome {
             Ok(outcome) => KataGoWorkerEvent::Analysis {
                 request_id: request_id.clone(),
                 outcome,
@@ -410,6 +425,57 @@ mod tests {
         assert_eq!(state.request_active_termination().as_deref(), Some("A"));
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn reports_the_engine_version_before_the_first_analysis() -> Result<()> {
+        use std::{
+            os::unix::fs::PermissionsExt,
+            time::{Duration, Instant},
+        };
+
+        let directory = tempfile::tempdir()?;
+        let executable = directory.path().join("engine");
+        std::fs::write(
+            &executable,
+            r#"#!/usr/bin/env python3
+import sys,json
+for line in sys.stdin:
+ r=json.loads(line)
+ if r.get('action')=='query_version':
+  print(json.dumps({'id':r['id'],'action':'query_version','version':'1.18.1','git_hash':'abc'}),flush=True)
+  continue
+ if r.get('action'): continue
+ print(json.dumps({'id':r['id'],'turnNumber':0,'isDuringSearch':False,'rootInfo':{'currentPlayer':'B','visits':10,'scoreLead':1,'winrate':0.5},'moveInfos':[{'move':'pass','visits':10,'scoreLead':1,'winrate':0.5,'pv':['pass']}]}),flush=True)
+"#,
+        )?;
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755))?;
+        let configuration =
+            KataGoConfiguration::new(&executable, "model", "config", directory.path());
+
+        let worker = KataGoWorker::start(&configuration)?;
+        worker.submit_latest(request("A"))?;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut events = Vec::new();
+        while events.len() < 2 && Instant::now() < deadline {
+            match worker.try_recv() {
+                Ok(event) => events.push(event),
+                Err(TryRecvError::Empty) => std::thread::sleep(Duration::from_millis(10)),
+                Err(TryRecvError::Disconnected) => bail!("KataGo worker disconnected"),
+            }
+        }
+        match events.as_slice() {
+            [
+                KataGoWorkerEvent::Identified(version),
+                KataGoWorkerEvent::Analysis { request_id, .. },
+            ] => {
+                assert_eq!(version.version.as_deref(), Some("1.18.1"));
+                assert_eq!(request_id, "A");
+            }
+            other => bail!("unexpected worker events {other:?}"),
+        }
+        worker.shutdown()
+    }
+
     #[test]
     #[ignore = "requires an explicitly configured local KataGo installation"]
     fn supersedes_running_analysis_with_latest_request_using_real_katago() -> Result<()> {
@@ -508,6 +574,8 @@ mod tests {
                 }) => {
                     bail!("KataGo worker error for {request_id:?}: {message}");
                 }
+
+                Ok(KataGoWorkerEvent::Identified(_)) => {}
 
                 Err(TryRecvError::Empty) => {
                     std::thread::sleep(Duration::from_millis(10));

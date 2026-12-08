@@ -502,6 +502,7 @@ mod tests {
                 config_sha256: "config".into(),
                 score_perspective: "Black".into(),
                 created_at: 1,
+                ..Default::default()
             },
         )
     }

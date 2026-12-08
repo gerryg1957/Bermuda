@@ -8,7 +8,7 @@ use crate::{AnalysisRequest, AnalysisResult, AnalysisOutcome, Colour, KataGoConf
 
 const POLICY: u32 = 1;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Provenance {
     pub policy: u32,
     pub bermuda_version: String,
@@ -20,6 +20,22 @@ pub struct Provenance {
     pub config_sha256: String,
     pub score_perspective: String,
     pub created_at: u64,
+    /// What the engine reported for `query_version`, for display only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub katago_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub katago_git_hash: Option<String>,
+}
+
+impl Provenance {
+    /// Record the engine's reported version, keeping any already recorded.
+    /// Returns whether anything changed.
+    pub fn record_version(&mut self, version: &crate::EngineVersion) -> bool {
+        if self.katago_version.is_some() || version.version.is_none() { return false; }
+        self.katago_version = version.version.clone();
+        self.katago_git_hash = version.git_hash.clone();
+        true
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -89,6 +105,7 @@ pub fn prepare(request: AnalysisRequest, title: String, config: &KataGoConfigura
         config: config.config.display().to_string(), config_sha256: file_digest(&config.config, stop)?,
         score_perspective: "Black; reportAnalysisWinratesAs=BLACK".into(),
         created_at: SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs(),
+        ..Default::default()
     };
     prepare_with_provenance(request, title, provenance)
 }
@@ -145,6 +162,17 @@ impl AnalysisStore {
         let rows = query.query_map([&run.run_id], |r| r.get::<_, String>(0))?;
         for row in rows { run.refinements.push(serde_json::from_str(&row?)?); }
         Ok(run)
+    }
+    /// Record the engine's reported version in a saved run's header. Only the
+    /// version is filled in; the run's identity and results are unchanged.
+    pub fn record_version(&self, run: &mut GameAnalysis, version: &crate::EngineVersion) -> Result<()> {
+        if !run.provenance.record_version(version) { return Ok(()); }
+        let header: String = self.db.query_row("SELECT header FROM analysis_runs WHERE id=?1", [&run.run_id], |r| r.get(0))?;
+        let mut saved: GameAnalysis = serde_json::from_str(&header)?;
+        if saved.provenance.record_version(version) {
+            self.db.execute("UPDATE analysis_runs SET header=?2 WHERE id=?1", params![run.run_id, serde_json::to_string(&saved)?])?;
+        }
+        Ok(())
     }
     pub fn load(&self, run_id: &str) -> Result<GameAnalysis> {
         let header: String = self.db.query_row("SELECT header FROM analysis_runs WHERE id=?1", [run_id], |r| r.get(0))?;
@@ -310,7 +338,7 @@ pub fn analyse_candidate(run_id: &str, turn: u32, vertex: crate::katago::Analysi
     let mut run = store.load(run_id)?;
     let request = candidate_request(&run, turn, vertex, visits)?;
     // Refuse to silently mix results from changed engine/network/config files.
-    let identified = match run.focus_turn {
+    let mut identified = match run.focus_turn {
         Some(turn) => prepare_position(run.request.clone(), run.title.clone(), config, stop, turn)?,
         None => prepare(run.request.clone(), run.title.clone(), config, stop)?,
     };
@@ -335,6 +363,7 @@ pub fn analyse_candidate(run_id: &str, turn: u32, vertex: crate::katago::Analysi
                     AnalysisOutcome::Terminated => bail!("Candidate analysis stopped; previous results retained"),
                 }
             }
+            Ok(KataGoWorkerEvent::Identified(version)) => { identified.provenance.record_version(&version); }
             Ok(KataGoWorkerEvent::Error { message, .. }) => bail!("{message}"),
             Err(TryRecvError::Disconnected) => bail!("KataGo worker disconnected"),
             Err(TryRecvError::Empty) => thread::sleep(Duration::from_millis(50)),
@@ -372,6 +401,7 @@ pub fn analyse_game(mut run: GameAnalysis, config: &KataGoConfiguration, store: 
     // A separate process keeps interactive submit_latest/cancellation unchanged.
     // Engine thread and neural batch settings are still supplied by its config.
     let mut engine = KataGoProcess::start(config)?;
+    engine.request_identity()?;
     let limit = if run.focus_turn.is_some() { 1 } else { 2 };
     let end = run.focus_turn.map(|t| t as usize + 1).unwrap_or(run.total());
     let mut next = run.next_turn();
@@ -410,6 +440,7 @@ pub fn analyse_game(mut run: GameAnalysis, config: &KataGoConfiguration, store: 
         }
         let requests: Vec<_> = active.values().map(|(request, _)| request).collect();
         let response = engine.wait_for_any_analysis(&requests, &mut warnings, Duration::from_millis(50));
+        if let Some(version) = engine.take_identified() { store.record_version(&mut run, &version)?; }
         let response = match response {
             Ok(response) => response,
             // Pausing an engine that exits instead of acknowledging cancellation
@@ -906,6 +937,62 @@ for line in sys.stdin:
         assert!(started.elapsed() < Duration::from_secs(6));
         assert!(paused.results.is_empty());
         assert!(std::fs::read_to_string(events)?.contains("request 1"));
+        Ok(())
+    }
+    #[test]
+    fn local_run_identity_is_pinned() -> Result<()> {
+        // Saved analysis is found by this id: it must never change for local engines.
+        let temp = tempfile::tempdir()?; let (config, request) = fixture(temp.path());
+        let stop = AtomicBool::new(false);
+        let run = prepare(request.clone(), "Game".into(), &config, &stop)?;
+        assert_eq!(run.run_id, "f9d30559cf70dc751a356e511801a97fd88fc4930b51716efd957e2a611a6e6a");
+        assert_eq!(prepare_position(request, "Game".into(), &config, &stop, 1)?.run_id, "0d7eb00cd20ad2f818aa315606a8febc41ff9e24ec8ab863a2284bcd732abdc8");
+        Ok(())
+    }
+    #[test]
+    fn provenance_saved_before_versions_were_recorded_still_loads() -> Result<()> {
+        let saved: Provenance = serde_json::from_str(r#"{"policy":1,"bermuda_version":"0.8.4",
+            "executable":"/usr/bin/katago","engine_sha256":"e","network":"/n.bin.gz","network_sha256":"n",
+            "config":"/a.cfg","config_sha256":"c","score_perspective":"Black; reportAnalysisWinratesAs=BLACK",
+            "created_at":1796324911}"#)?;
+        assert_eq!(saved.engine_sha256, "e");
+        assert!(saved.katago_version.is_none() && saved.katago_git_hash.is_none());
+        // Runs without a version are saved as before.
+        assert!(!serde_json::to_string(&saved)?.contains("katago_version"));
+        Ok(())
+    }
+    #[cfg(unix)]
+    #[test]
+    fn records_the_reported_version_without_changing_the_run() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir()?; let (config, request) = fixture(temp.path());
+        std::fs::write(&config.executable, r#"#!/usr/bin/env python3
+import sys,json
+for line in sys.stdin:
+ r=json.loads(line)
+ if r.get('action')=='query_version':
+  print(json.dumps({'id':r['id'],'action':'query_version','version':'1.18.1','git_hash':'abc'}),flush=True)
+  continue
+ if r.get('action'): continue
+ turn=len(r['moves'])
+ print(json.dumps({'id':r['id'],'turnNumber':turn,'isDuringSearch':False,'rootInfo':{'currentPlayer':'B' if turn%2==0 else 'W','visits':10,'scoreLead':1,'winrate':0.5},'moveInfos':[{'move':'pass','visits':10,'scoreLead':1,'winrate':0.5,'pv':['pass']}]}),flush=True)
+"#)?;
+        std::fs::set_permissions(&config.executable, std::fs::Permissions::from_mode(0o755))?;
+        let stop = AtomicBool::new(false);
+        let run = prepare(request, "Game".into(), &config, &stop)?;
+        let store = AnalysisStore::open(&temp.path().join("analysis.sqlite3"))?;
+        let complete = analyse_game(run.clone(), &config, &store, &stop, |_, _| true)?;
+        assert!(complete.complete());
+        assert_eq!(complete.run_id, run.run_id);
+        assert_eq!(complete.provenance.katago_version.as_deref(), Some("1.18.1"));
+        let saved = store.load(&run.run_id)?;
+        assert_eq!(saved.provenance.katago_version.as_deref(), Some("1.18.1"));
+        assert_eq!(saved.provenance.katago_git_hash.as_deref(), Some("abc"));
+        assert_eq!(saved.provenance.engine_sha256, run.provenance.engine_sha256);
+        assert_eq!(saved.results.len(), 3);
+        // Deeper candidates record the version too.
+        let refined = analyse_candidate(&run.run_id, 1, AnalysisVertex::Pass, 100, &config, &store, &stop)?;
+        assert_eq!(refined.refinements[0].provenance.katago_version.as_deref(), Some("1.18.1"));
         Ok(())
     }
 }

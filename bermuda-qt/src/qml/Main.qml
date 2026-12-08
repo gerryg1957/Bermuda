@@ -269,6 +269,13 @@ ApplicationWindow {
         function fromEnvironment(key) {
             return Object.prototype.hasOwnProperty.call(environment, key)
         }
+        // What the tested engine reported for KataGo's version query, if anything.
+        function engineReport() {
+            let reported = {}
+            try { reported = JSON.parse(katagoSetupController.katago_engine_json || "{}") }
+            catch (error) { return "" }
+            return reported.version ? "\n" + qsTr("KataGo %1").arg(reported.version) : ""
+        }
         function startTest() {
             invalidate()
             if (!prepareConfig()) return
@@ -354,10 +361,12 @@ ApplicationWindow {
                     katagoSetupDialog.saveSelection()
                     katagoSetupDialog.guidedSaved = true
                     katagoSetupDialog.statusText = qsTr("KataGo is installed, tested and ready to use. Your settings have been saved.")
+                        + katagoSetupDialog.engineReport()
                 } else {
-                    katagoSetupDialog.statusText = katagoSetupDialog.guided
+                    katagoSetupDialog.statusText = (katagoSetupDialog.guided
                         ? qsTr("Your saved setup works: KataGo completed an analysis. Settings have not changed.")
-                        : qsTr("Setup works: KataGo completed an analysis. Choose Save to use these settings.")
+                        : qsTr("Setup works: KataGo completed an analysis. Choose Save to use these settings."))
+                        + katagoSetupDialog.engineReport()
                 }
             }
             function onKatago_analysis_textChanged() {

@@ -16,10 +16,10 @@ use std::{
 
 use bermuda::{
     AnalysisOutcome, AnalysisRequest, AnalysisResult, AnalysisVertex, Board, Collection, Colour,
-    GameRecord, KataGoConfiguration, KataGoWorker as CoreKataGoWorker, KataGoWorkerEvent, Metadata,
-    Move, Node, PositionOccurrence, PositionState, SetupStone, StudyAnnotationKind,
-    StudyDocumentMetadata, StudyMarkupKind, StudyOrigin, StudySourceLocation, StudyTree,
-    analysis_position_from_states, build_study_tree, extract_main_variation,
+    EngineVersion, GameRecord, KataGoConfiguration, KataGoWorker as CoreKataGoWorker,
+    KataGoWorkerEvent, Metadata, Move, Node, PositionOccurrence, PositionState, SetupStone,
+    StudyAnnotationKind, StudyDocumentMetadata, StudyMarkupKind, StudyOrigin, StudySourceLocation,
+    StudyTree, analysis_position_from_states, build_study_tree, extract_main_variation,
     importer::ImportOutcome, indexer::POSITION_INDEX_VERSION, main_variation_comments,
     parse_collection, position_fingerprint, project::Project, project_manager::ProjectManager,
     replay_positions, write_collection_sgf, write_game_record_sgf,
@@ -77,6 +77,7 @@ mod ffi {
         #[qproperty(QString, katago_install_paths_json)]
         #[qproperty(QString, katago_analysis_text)]
         #[qproperty(i32, katago_analysis_visits)]
+        #[qproperty(QString, katago_engine_json)]
         #[qproperty(QString, katago_candidate_points_json)]
         type BermudaApp = super::BermudaAppRust;
 
@@ -605,6 +606,7 @@ pub struct BermudaAppRust {
     katago_install_cancel: Option<Arc<AtomicBool>>,
     katago_analysis_text: QString,
     katago_analysis_visits: i32,
+    katago_engine_json: QString,
     katago_candidate_points_json: QString,
 
     loaded_document: Option<LoadedDocument>,
@@ -650,6 +652,7 @@ impl Default for BermudaAppRust {
             katago_install_cancel: None,
             katago_analysis_text: QString::default(),
             katago_analysis_visits: 0,
+            katago_engine_json: QString::default(),
             katago_candidate_points_json: QString::from("[]"),
 
             loaded_document: None,
@@ -674,6 +677,8 @@ struct KataGoPresentation {
     text: String,
     visits: i32,
     candidate_points_json: String,
+    /// What the engine reported for `query_version`, as JSON; empty if nothing.
+    engine_json: String,
 }
 
 fn queue_katago_completion(
@@ -697,6 +702,8 @@ fn queue_katago_completion(
             match completion {
                 Ok(presentation) => {
                     app.as_mut().set_katago_analysis_visits(presentation.visits);
+                    app.as_mut()
+                        .set_katago_engine_json(QString::from(presentation.engine_json));
                     app.as_mut()
                         .set_katago_analysis_text(QString::from(presentation.text));
 
@@ -735,6 +742,8 @@ fn start_katago_worker(qt_thread: cxx_qt::CxxQtThread<ffi::BermudaApp>) -> KataG
     std::thread::spawn(move || {
         let mut core_worker: Option<(KataGoConfiguration, CoreKataGoWorker)> = None;
         let mut latest: Option<KataGoLatestRequest> = None;
+        // What the current engine process reported for `query_version`.
+        let mut engine_version: Option<EngineVersion> = None;
 
         loop {
             match receiver.recv_timeout(Duration::from_millis(10)) {
@@ -780,6 +789,8 @@ fn start_katago_worker(qt_thread: cxx_qt::CxxQtThread<ffi::BermudaApp>) -> KataG
                         if let Some((_, old_worker)) = core_worker.take() {
                             let _ = old_worker.shutdown();
                         }
+
+                        engine_version = None;
 
                         match CoreKataGoWorker::start(&configuration) {
                             Ok(worker) => {
@@ -869,6 +880,10 @@ fn start_katago_worker(qt_thread: cxx_qt::CxxQtThread<ffi::BermudaApp>) -> KataG
                 };
 
                 match event {
+                    KataGoWorkerEvent::Identified(version) => {
+                        engine_version = Some(version);
+                    }
+
                     KataGoWorkerEvent::Analysis {
                         request_id,
                         outcome,
@@ -908,11 +923,17 @@ fn start_katago_worker(qt_thread: cxx_qt::CxxQtThread<ffi::BermudaApp>) -> KataG
                                     let candidate_points_json =
                                         format_katago_candidate_points(&analysis);
 
+                                    let engine_json = engine_version
+                                        .as_ref()
+                                        .and_then(|version| serde_json::to_string(version).ok())
+                                        .unwrap_or_default();
+
                                     format_katago_analysis(&analysis, board_size).map(|text| {
                                         KataGoPresentation {
                                             text,
                                             visits: analysis.visits.min(i32::MAX as u64) as i32,
                                             candidate_points_json,
+                                            engine_json,
                                         }
                                     })
                                 }
@@ -3066,6 +3087,7 @@ impl ffi::BermudaApp {
         self.as_mut().set_katago_analysis_succeeded(false);
 
         self.as_mut().set_katago_analysis_text(QString::default());
+        self.as_mut().set_katago_engine_json(QString::default());
         self.as_mut()
             .set_katago_candidate_points_json(QString::from("[]"));
 

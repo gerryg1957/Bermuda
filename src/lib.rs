@@ -48,8 +48,9 @@ pub use canonical::{canonical_hash, canonical_hash_hex};
 pub use game::{GameRecord, Metadata, SetupStone, extract_main_variation};
 pub use katago::{
     AnalysisCandidate, AnalysisMove, AnalysisOutcome, AnalysisPoint, AnalysisPosition,
-    AnalysisRequest, AnalysisResult, AnalysisStone, AnalysisVertex, KataGoConfiguration,
-    KataGoControl, KataGoProcess, analysis_position_from_states, parse_analysis_response,
+    AnalysisRequest, AnalysisResult, AnalysisStone, AnalysisVertex, EngineVersion,
+    KataGoConfiguration, KataGoControl, KataGoProcess, analysis_position_from_states,
+    parse_analysis_response,
 };
 pub use katago_worker::{KataGoWorker, KataGoWorkerEvent};
 pub use move_file::{read_move_file, write_move_file};
