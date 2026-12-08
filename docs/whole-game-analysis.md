@@ -77,6 +77,15 @@ configuration when promoting the tested settings. Copying the tested config
 byte for byte to the usual config path preserves its content hash and allows
 matching test-run checkpoints to be reused; older saved analyses remain available.
 
+On 8 December, the same machine and game completed in Bermuda at a displayed
+109.3 positions/minute using the ROCm backend with FP16. Its direct queued
+comparison took 142.99 s (111.62 positions/minute). The numerical check passed
+on 2,247 positions, including batched inference. This improves on the accepted
+OpenCL desktop rate by about 2.69 times without changing the two-request worker.
+These are single local measurements; the different backend and precision were
+changed together, so the result does not isolate Rusticl as the cause of the old
+gap. See [ROCm acceptance details](katago-rocm-rx9070xt.md).
+
 ## Reading the report
 
 The title identifies the currently loaded game. A stored report is displayed

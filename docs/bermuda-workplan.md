@@ -2,9 +2,28 @@
 
 **Status:** Canonical project-wide work plan.
 
-**Last updated:** 6 December 2026.
+**Last updated:** 8 December 2026.
 
 ## Latest workflow update
+
+8 December 2026: ROCm accepted for Gerry's native RX 9070 XT development setup.
+KataGo 1.18.1 (revision 92ee95c0a4b25fec214da00951ab69e97e207729), built
+with HIP 7.2.53211 for gfx1201 using Tumbleweed's ROCm packages, passed
+testgpuerror on 2,247 positions with FP16 and batch limit 64 (exit status 0).
+Direct analysis of the same 266-position game took 169.88 s sequentially and
+142.99 s queued, or 93.95 and 111.62 positions/minute. Bermuda's full desktop
+run then displayed 109.3 positions/minute, versus the accepted OpenCL 40.6:
+about 2.69 times the throughput. No separate desktop stopwatch time was recorded.
+The network, 1,000-visit budget, Japanese rules, komi 0.5, two analysis threads,
+32 search threads per position and batch limit 64 were retained.
+
+This is a validated local backend choice, not a change to Bermuda's generated
+defaults or a claim that ROCm wins on every AMD card. Preserve the patched
+OpenCL executable, configuration and tuning file as the fallback. Local
+promotion uses a byte-identical dedicated ROCm configuration and a backed-up
+Development launcher; saved analysis identities remain valid. Build commands,
+numerical results, timings, comparison limits and rollback details are in
+[the RX 9070 XT ROCm record](katago-rocm-rx9070xt.md).
 
 6 December 2026: Whole-game analysis now keeps at most two positions outstanding,
 with immediate reply notification instead of fixed 50 ms polling. Replies are
@@ -25,7 +44,7 @@ per position, batch limit 64, the existing patched OpenCL engine, FP16 storage
 with FP32 computation, and the existing b18 network. Batch 64 is specific to
 this tested setup, not a new default for other hardware.
 
-Next investigation, deferred after this checkpoint: the remaining RX 9070 XT /
+Investigation identified at this checkpoint (ROCm outcome recorded above): the remaining RX 9070 XT /
 NVIDIA L4 performance gap. Local direct queued analysis reached 43.10 positions
 per minute versus Matt's reported 125; these single local runs and different
 network weights/backends do not establish Rusticl as the cause. Investigate

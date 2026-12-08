@@ -56,6 +56,14 @@ Automatic installation currently supports x86-64 Linux and Windows. Other
 platforms use the custom-installation route. The read-only hardware check lists visible Linux graphics devices; it does not
 validate GPU compute runtimes or install drivers.
 
+### Tested native AMD ROCm route
+
+On 8 December 2026, a source-built KataGo 1.18.1 ROCm engine on an RX 9070 XT
+passed numerical checks and whole-game desktop testing on openSUSE Tumbleweed.
+See [the build and acceptance record](katago-rocm-rx9070xt.md) for the packages,
+compiler paths, comparison results and reversible local setup. This is an
+Advanced/native route; guided installation still provides CPU analysis.
+
 ## Flatpak and custom engines
 
 For the Flatpak edition, **Install for me** is the tested CPU route. Bermuda
