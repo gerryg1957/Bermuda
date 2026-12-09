@@ -1378,6 +1378,10 @@ ApplicationWindow {
 
     WholeGameReviewPanel {
         id: wholeGameReview
+        onAnalysisStarted: {
+            gameList.analysingGameId = !positionOnly && boardPane.selectedGame && boardPane.selectedGame.fromMyGames
+                ? boardPane.selectedGame.gameId : -1
+        }
         visible: root.wholeGameReviewActive && root.wholeGameReviewTarget.visible
         x: mainSplitView.x + root.wholeGameReviewTarget.x
         y: mainSplitView.y + root.wholeGameReviewTarget.y
@@ -4557,6 +4561,15 @@ menuBar: MenuBar {
         // Database browser pane
         GameList {
             id: gameList
+            property var analysingGameId: -1
+            activeAnalysisGameId: gameController.whole_game_busy && !gameController.candidate_analysis_busy
+                ? analysingGameId : -1
+            analysisBusy: gameController.whole_game_busy || personalReport.batchBusy
+            activeAnalysisReport: wholeGameReview.matchesLoaded ? wholeGameReview.report : ({})
+            onAnalysisRequested: function(game, action) {
+                game.analysisAction = action
+                gameList.gameSelected(game)
+            }
             libraryNavigation: root.navigationTrial
             searchResultsHost: root.navigationTrial ? inlinePatternResultsContent : null
             searchSequenceInProgress: boardPane.previousMatchActive
@@ -4688,6 +4701,13 @@ menuBar: MenuBar {
 
                     if (openMyGameInStudy)
                         root.finishStudyReplacement()
+                    if (game.analysisAction) {
+                        root.openWholeGameReview()
+                        // Opening review restores saved rules, komi and visits first.
+                        if (game.analysisAction === "resume") wholeGameReview.startAnalysis()
+                        // A first analysis opens its settings so recorded komi/rules
+                        // can be checked before spending local or cloud compute.
+                    }
                 } else {
                     if (openMyGameInStudy)
                         root.cancelStudyReplacement()

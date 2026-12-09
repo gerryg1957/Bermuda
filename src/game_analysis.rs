@@ -294,7 +294,32 @@ pub fn configuration_for_run(provenance: &Provenance, current: Option<&KataGoCon
 }
 
 pub struct AnalysisStore { db: Connection }
+
+/// Catalogue coverage of the latest saved whole-game run, independent of the
+/// installed engine. Counts the contiguous, reviewable prefix only.
+#[derive(Debug, Clone, Serialize)]
+pub struct AnalysisCoverage {
+    pub run_id: String,
+    pub completed: usize,
+    pub total: usize,
+}
+
 impl AnalysisStore {
+    pub fn coverage(path: &Path, positions: &[crate::katago::AnalysisPosition]) -> Result<Vec<Option<AnalysisCoverage>>> {
+        if !path.is_file() { return Ok(vec![None; positions.len()]); }
+        let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        db.busy_timeout(Duration::from_secs(5))?;
+        db.execute_batch("BEGIN")?;
+        let store = Self { db };
+        let ids = store.latest_whole_game_ids(positions)?;
+        let mut count = store.db.prepare("SELECT COUNT(*) FROM analysis_positions WHERE run_id=?1")?;
+        ids.into_iter().zip(positions).map(|(id, position)| {
+            id.map(|run_id| {
+                let completed: i64 = count.query_row([&run_id], |row| row.get(0))?;
+                Ok(AnalysisCoverage { run_id, completed: usize::try_from(completed)?, total: position.moves.len() + 1 })
+            }).transpose()
+        }).collect()
+    }
     pub fn open(path: &Path) -> Result<Self> {
         if let Some(parent) = path.parent() { std::fs::create_dir_all(parent)?; }
         let db = Connection::open(path)?;
@@ -727,6 +752,51 @@ pub(crate) mod tests {
         assert_eq!(decisions[1]["actual_move"], "Pass");
         // Late 70-point loss is not a five-percentage-point turning point.
         assert!(decisions[1]["win_loss"].as_f64().unwrap() < 5.0);
+        Ok(())
+    }
+
+    #[test]
+    fn catalogue_coverage_uses_latest_saved_whole_game_without_an_engine() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let path = temp.path().join("analysis.sqlite3");
+        let (config, request) = fixture(temp.path());
+        let position = crate::katago::AnalysisPosition {
+            board_size: request.board_size, initial_stones: request.initial_stones.clone(),
+            initial_player: request.initial_player, moves: request.moves.clone(), current_player: Colour::Black,
+        };
+        assert!(AnalysisStore::coverage(&path, &[position.clone()])?[0].is_none());
+        assert!(!path.exists(), "Listing games must not create an analysis database");
+        let stop = AtomicBool::new(false);
+        let store = AnalysisStore::open(&path)?;
+        let mut older = prepare(request.clone(), "Game".into(), &config, &stop)?;
+        older.provenance.created_at = 1;
+        older = store.restore(older)?;
+        for turn in 0..older.total() {
+            store.save_position(&older, &result(turn as u32, 2.0))?;
+            older = store.restore(older)?;
+        }
+        let coverage = AnalysisStore::coverage(&path, &[position.clone()])?[0].clone().unwrap();
+        assert_eq!(coverage.completed, coverage.total);
+        let mut changed = request.clone(); changed.max_visits += 100;
+        let mut newer = prepare(changed, "New run".into(), &config, &stop)?;
+        newer.provenance.created_at = 2;
+        newer = store.restore(newer)?;
+        // Merely identifying a run does not hide the previous saved results.
+        assert_eq!(AnalysisStore::coverage(&path, &[position.clone()])?[0].as_ref().unwrap().run_id, older.run_id);
+        store.save_position(&newer, &result(0, 3.0))?;
+        let focused = store.restore(prepare_position(request, "Position".into(), &config, &stop, 1)?)?;
+        store.save_position(&focused, &result(1, 4.0))?;
+        std::fs::remove_file(&config.executable)?;
+        std::fs::remove_file(temp.path().join("network"))?;
+        let mut different = position.clone(); different.moves.pop();
+        let coverage = AnalysisStore::coverage(&path, &[position.clone(), different, position])?;
+        for saved in [&coverage[0], &coverage[2]] {
+            let saved = saved.as_ref().unwrap();
+            assert_eq!(saved.run_id, newer.run_id);
+            assert_eq!(saved.completed, 1);
+            assert_eq!(saved.total, newer.total());
+        }
+        assert!(coverage[1].is_none());
         Ok(())
     }
 

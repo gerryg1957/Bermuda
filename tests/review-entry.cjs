@@ -1,0 +1,38 @@
+// Exercise the actual catalogue -> Study -> review route from Main.qml.
+const fs = require('fs'), vm = require('vm'), assert = require('node:assert/strict');
+const source = fs.readFileSync('bermuda-qt/src/qml/Main.qml', 'utf8');
+const start = source.indexOf('onGameSelected: function(game) {') + 'onGameSelected: '.length;
+const end = source.indexOf('\n            SplitView.minimumWidth:', start);
+const handler = source.slice(start, end).trim();
+let calls, loadOK, replaceOK;
+const context = {
+  console,
+  root: {navigationTrial: true, prepareStudyReplacement() { calls.push('prepare'); return replaceOK },
+    finishStudyReplacement() { calls.push('study') }, cancelStudyReplacement() { calls.push('cancel') },
+    openWholeGameReview() { calls.push('review') }},
+  gameList: {showingMyGames: true, projectPath: '/my-games', clearSearchResults() {}},
+  boardPane: {clearMatchNavigation() {}, resetPatternSelection() {}, applyLoadedPosition() { calls.push('board') }},
+  gameController: {loadGame(path, id) { assert.equal(path, '/my-games'); assert.equal(id, 42); return loadOK }, error_message: 'fixture load error'},
+  goBoard: {}, wholeGameReview: {startAnalysis() { calls.push('resume') }}
+};
+vm.createContext(context);
+const open = vm.runInContext('(' + handler + ')', context);
+function run(action, expected) {
+  calls = []; loadOK = true; replaceOK = true;
+  open({gameId: 42, analysisAction: action});
+  assert.deepEqual(calls, expected);
+  assert.equal(context.boardPane.selectedGame.fromMyGames, true);
+}
+run(undefined, ['prepare', 'board', 'study']);
+run('review', ['prepare', 'board', 'study', 'review']);
+run('progress', ['prepare', 'board', 'study', 'review']);
+run('analyse', ['prepare', 'board', 'study', 'review']); // Settings checked before first run.
+run('resume', ['prepare', 'board', 'study', 'review', 'resume']); // Saved settings restored first.
+calls = []; replaceOK = false;
+open({gameId: 42, analysisAction: 'resume'});
+assert.deepEqual(calls, ['prepare']);
+calls = []; replaceOK = true; loadOK = false;
+context.console = {warn() {}};
+open({gameId: 42, analysisAction: 'resume'});
+assert.deepEqual(calls, ['prepare', 'cancel']);
+console.log('PASS: normal Study entry, review/start/resume/progress routes and failed replacement/load');

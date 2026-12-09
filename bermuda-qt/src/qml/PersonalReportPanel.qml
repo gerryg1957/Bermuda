@@ -17,6 +17,13 @@ Frame {
     property string remoteName: ""
     property int visitBudget: 200
     readonly property bool batchBusy: reportModel.batch_busy
+    readonly property string batchStatus: {
+        const status = reportModel.batch_status
+        if (!batchBusy) return status // Keep completion, pauses and failures explicit.
+        if (status === "Preparing queue and identifying engine files…") return qsTr("Preparing analysis…")
+        const waiting = status.match(/^Game (\d+) of (\d+) · (?:Starting|Waiting for) the engine\b/)
+        return waiting ? qsTr("Analysing game %1 of %2…").arg(waiting[1]).arg(waiting[2]) : status
+    }
     property bool pauseRequested: false
     function requestPause() {
         if (!batchBusy || pauseRequested) return
@@ -109,7 +116,13 @@ Frame {
         closePolicy: Popup.NoAutoClose
         contentItem: ColumnLayout {
             spacing: 12
-            Label { text: panel.pauseRequested ? qsTr("Pausing — waiting for the worker to stop. Saved positions will be kept.") : reportModel.batch_status; wrapMode: Text.Wrap; Layout.fillWidth: true }
+            Label {
+                text: panel.pauseRequested ? qsTr("Pausing — waiting for the worker to stop. Saved positions will be kept.") : panel.batchStatus
+                wrapMode: Text.Wrap; Layout.fillWidth: true
+                HoverHandler { id: batchDialogStatusHover }
+                ToolTip.visible: batchDialogStatusHover.hovered
+                ToolTip.text: reportModel.batch_status
+            }
             Label { text: qsTr("%1 of %2 games complete").arg(reportModel.completed_games).arg(reportModel.total_games) }
             ProgressBar { Layout.fillWidth: true; from: 0; to: Math.max(1, reportModel.total_games); value: reportModel.completed_games; indeterminate: reportModel.total_games === 0 }
             Label { text: qsTr("Current game") }
@@ -221,7 +234,10 @@ Frame {
             Label {
                 Layout.fillWidth: true; wrapMode: Text.Wrap
                 visible: text.length > 0
-                text: panel.pauseRequested ? qsTr("Pausing — saved positions will be kept.") : reportModel.batch_status
+                text: panel.pauseRequested ? qsTr("Pausing — saved positions will be kept.") : panel.batchStatus
+                HoverHandler { id: batchStatusHover }
+                ToolTip.visible: batchStatusHover.hovered
+                ToolTip.text: reportModel.batch_status
             }
             ProgressBar {
                 visible: panel.batchBusy
