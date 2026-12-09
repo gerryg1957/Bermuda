@@ -580,7 +580,9 @@ pub fn analyse_game(run: GameAnalysis, config: &KataGoConfiguration, store: &Ana
 }
 
 /// `analyse_game`, using `engine` if it is already started for `config`, as
-/// `identify_run` returns a remote engine. The engine is closed when done,
+/// `identify_run` returns a remote engine. Without one, a remote engine is
+/// started and identified again, and refused if it no longer matches the run
+/// (for example after `prepare` and a change of network). The engine is closed when done,
 /// and at once if the run is already complete. `waiting` hears what the
 /// engine is doing while Bermuda waits for it.
 pub fn analyse_game_with(mut run: GameAnalysis, engine: Option<StartedEngine>, config: &KataGoConfiguration,
@@ -595,6 +597,22 @@ pub fn analyse_game_with(mut run: GameAnalysis, engine: Option<StartedEngine>, c
     let mut wait = EngineWait::new();
     let mut engine = match engine {
         Some(engine) => {
+            store.record_version(&mut run, &engine.version)?;
+            wait.answered(engine.process.messages().latest());
+            engine.process
+        }
+        // A remote engine (or a remote run) is checked afresh, as a deeper
+        // candidate is: its results must not be saved under another identity.
+        None if run.provenance.remote.is_some() || matches!(config.engine, KataGoEngine::Remote { .. }) => {
+            let (identified, engine) = identify_run(run.request.clone(), run.title.clone(), config, stop, run.focus_turn, waiting)?;
+            if identified.run_id != run.run_id {
+                if run.provenance.remote.is_some() && identified.provenance.remote.is_some() {
+                    bail!("The remote engine has changed since this analysis was identified ({}); saved positions are kept.",
+                        run.provenance.engine_change(&identified.provenance));
+                }
+                bail!("Engine, network or configuration changed since this analysis was identified; saved positions are kept.");
+            }
+            let engine = engine.context("A remote engine was not started")?;
             store.record_version(&mut run, &engine.version)?;
             wait.answered(engine.process.messages().latest());
             engine.process
@@ -1355,6 +1373,33 @@ for line in sys.stdin:
         assert_ne!(run.run_id, partial.run_id);
         assert!(analyse_game_with(run, engine, &config, &store, &stop, |_, _| true, &mut |_| {})?.complete());
         assert!(store.load(&partial.run_id)?.complete());
+        Ok(())
+    }
+    #[cfg(unix)]
+    #[test]
+    fn analyse_game_rechecks_a_remote_engine_started_afresh() -> Result<()> {
+        let temp = tempfile::tempdir()?; let (local, request) = fixture(temp.path());
+        let config = remote_fixture(temp.path(), "forwarder", "cloud", reported("1.18.1", "net", "cfg", "f", "r1"));
+        let stop = AtomicBool::new(false);
+        let store = AnalysisStore::open(&temp.path().join("analysis.sqlite3"))?;
+        // `prepare` closes the engine it identified; the network changes before the analysis.
+        let run = prepare(request.clone(), "Game".into(), &config, &stop)?;
+        set_answer(temp.path(), reported("1.18.1", "other", "cfg", "f", "r1"));
+        let error = analyse_game(run.clone(), &config, &store, &stop, |_, _| true).err().unwrap();
+        assert!(error.to_string().contains("remote engine has changed"), "{error}");
+        assert!(!temp.path().join("requests.txt").exists());
+        assert!(store.restore(run.clone())?.results.is_empty());
+        // A local engine can't continue a remote run, nor a remote engine a local one.
+        assert!(analyse_game(run.clone(), &local, &store, &stop, |_, _| true).is_err());
+        let local_run = prepare(request.clone(), "Game".into(), &local, &stop)?;
+        assert!(analyse_game(local_run, &config, &store, &stop, |_, _| true).is_err());
+        assert!(!temp.path().join("requests.txt").exists());
+        // The same engine again: analysed, with one engine for the check and the analysis.
+        set_answer(temp.path(), reported("1.18.1", "net", "cfg", "f", "r2"));
+        let before = engines_started(temp.path());
+        assert!(analyse_game(run, &config, &store, &stop, |_, _| true)?.complete());
+        assert_eq!(engines_started(temp.path()), before + 1);
+        assert_eq!(std::fs::read_to_string(temp.path().join("requests.txt"))?, "0\n1\n2\n");
         Ok(())
     }
     #[cfg(unix)]
