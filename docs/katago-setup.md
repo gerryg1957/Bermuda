@@ -73,7 +73,7 @@ that passes Bermuda's analysis requests to the real engine and its answers
 back. For example, a script that runs KataGo over SSH:
 
     #!/bin/sh
-    exec ssh gpu-box katago analysis -model b18.bin.gz -config analysis.cfg "$@"
+    exec ssh gpu-box katago "$@" -model b18.bin.gz -config analysis.cfg
 
 or `katago-remote`, a forwarder for KataGo on a cloud GPU (Linux only for now).
 Windows includes an SSH client, so the same approach can work there.
@@ -82,8 +82,8 @@ Browse to the program and give the engine a name, such as "b18 on the desktop".
 The network and analysis configuration are chosen where KataGo runs, so Bermuda
 doesn't ask for them. Bermuda starts the program with
 `analysis -override-config reportAnalysisWinratesAs=BLACK`; it must pass these
-arguments on to KataGo (the `"$@"` above), so that results are from Black's
-point of view.
+arguments on to KataGo (the `"$@"` above, which also supplies the `analysis`
+command), so that results are from Black's point of view.
 
 Run **Test setup**, then **Save**. The test reports the KataGo version, and the
 network if the engine reports it. If it doesn't, Bermuda keeps analysis from
