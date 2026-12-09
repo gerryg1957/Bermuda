@@ -6,9 +6,13 @@ import QtQuick.Dialogs
 import org.kde.kirigami as Kirigami
 import org.bermuda.app
 import "FilePaths.js" as FilePaths
+import "PreviousMatch.js" as PreviousMatch
 
 ApplicationWindow {
     id: root
+
+    readonly property bool patternSearchBusy:
+        gameList.searchInProgress || boardPane.previousMatchActive
 
     visible: true
     title: qsTr("Bermuda")
@@ -2588,6 +2592,7 @@ ApplicationWindow {
     }
 
 menuBar: MenuBar {
+    enabled: !boardPane.previousMatchActive
     delegate: MenuBarItem {
         visible: menu === legacyGameMenu || menu === patternMenu ? !root.navigationTrial
                  : menu === trialPlayMenu ? root.navigationTrial : true
@@ -2760,7 +2765,7 @@ menuBar: MenuBar {
                          || (root.studyPaneMode === "joseki"
                              && !josekiModel.loading
                              && josekiModel.study_sgf_path.length > 0))
-                     && !gameList.searchInProgress
+                     && !root.patternSearchBusy
                      && !boardPane.investigatingSearch
 
             onTriggered: {
@@ -2787,7 +2792,7 @@ menuBar: MenuBar {
                 : qsTr("Find Matches in &Professional Games")
 
             enabled: !root.playingGame
-                     && !gameList.searchInProgress
+                     && !root.patternSearchBusy
                      && gameList.databaseProjectPath.length > 0
                      && (gameList.searchHasRunFor(
                              gameList.databaseProjectPath)
@@ -2819,7 +2824,7 @@ menuBar: MenuBar {
                 : qsTr("Find Matches in &My Games")
 
             enabled: !root.playingGame
-                     && !gameList.searchInProgress
+                     && !root.patternSearchBusy
                      && gameList.myGamesProjectPath.length > 0
                      && (gameList.searchHasRunFor(
                              gameList.myGamesProjectPath)
@@ -3172,6 +3177,8 @@ menuBar: MenuBar {
             matchHeight: boardPane.matchHeight,
             showingMatchPosition: boardPane.showingMatchPosition,
             searchSourceGame: boardPane.searchSourceGame,
+            searchSourceMoveNumber: boardPane.searchSourceMoveNumber,
+            searchSourceStonesJson: boardPane.searchSourceStonesJson,
             searchSourceEditingPosition: boardPane.searchSourceEditingPosition,
             searchSourceViewTransform: boardPane.searchSourceViewTransform,
             previousSearchProjectPath: boardPane.previousSearchProjectPath,
@@ -3210,7 +3217,11 @@ menuBar: MenuBar {
         boardPane.matchWidth = state.matchWidth
         boardPane.matchHeight = state.matchHeight
         boardPane.showingMatchPosition = state.showingMatchPosition
+        if (!boardPane.previousMatchActive)
+            boardPane.forgetPreviousMatch()
         boardPane.searchSourceGame = state.searchSourceGame
+        boardPane.searchSourceMoveNumber = state.searchSourceMoveNumber === undefined ? -1 : state.searchSourceMoveNumber
+        boardPane.searchSourceStonesJson = state.searchSourceStonesJson || ""
         boardPane.searchSourceEditingPosition = state.searchSourceEditingPosition
         boardPane.searchSourceViewTransform = state.searchSourceViewTransform
         boardPane.previousSearchProjectPath = state.previousSearchProjectPath
@@ -3969,14 +3980,14 @@ menuBar: MenuBar {
 
     RowLayout {
         id: browserTabStrip
-        visible: !root.navigationHomeVisible
+        visible: !root.navigationHomeVisible && !root.personalReportActive
         height: visible ? implicitHeight : 0
 
-        Button { visible: root.navigationTrial; text: qsTr("Home"); enabled: !gameList.searchInProgress && !gameController.whole_game_busy; onClicked: root.trialHome() }
+        Button { visible: root.navigationTrial; text: qsTr("Home"); enabled: !root.patternSearchBusy && !gameController.whole_game_busy; onClicked: root.trialHome() }
         Button {
             visible: root.navigationTrial && (boardPane.investigatingSearch || root.josekiSearchUi !== null)
             text: root.josekiSearchUi !== null ? qsTr("Return to joseki") : qsTr("Return to source")
-            enabled: !gameList.searchInProgress && !gameController.whole_game_busy
+            enabled: !root.patternSearchBusy && !gameController.whole_game_busy
             onClicked: root.trialReturnToSource()
         }
         Button {
@@ -4419,6 +4430,7 @@ menuBar: MenuBar {
             id: gameList
             libraryNavigation: root.navigationTrial
             searchResultsHost: root.navigationTrial ? inlinePatternResultsContent : null
+            searchSequenceInProgress: boardPane.previousMatchActive
             onLibraryTabRequested: function(index) { root.showBrowserTab(index) }
             importEnabled: !personalImport.busy && !personalReport.batchBusy
             onAddMyGamesRequested: addMyGamesDialog.open()
@@ -4457,6 +4469,8 @@ menuBar: MenuBar {
             }
 
             onSourceContinuationMapReady: function(points) {
+                if (root.josekiSearchUi === null && boardPane.searchPositionChanged)
+                    return
                 goBoard.selectedContinuationX = -1
                 goBoard.selectedContinuationY = -1
 
@@ -5193,7 +5207,7 @@ menuBar: MenuBar {
                                             Layout.leftMargin: 8
                                             Layout.rightMargin: 8
                                             canEditMoves: !boardPane.editingPosition
-                                            enabled: !gameList.searchInProgress && !gameController.whole_game_busy
+                                            enabled: !root.patternSearchBusy && !gameController.whole_game_busy
                                             activeTool: studyToolsTabs.currentIndex === 2 ? "influence"
                                                 : studyToolsTabs.currentIndex === 1 ? boardPane.investigationMode
                                                 : studyToolsTabs.currentIndex === 0
@@ -5392,7 +5406,7 @@ menuBar: MenuBar {
 
                                             ToolButton {
                                                 text: qsTr("New pattern")
-                                                enabled: !gameList.searchInProgress && !gameController.whole_game_busy
+                                                enabled: !root.patternSearchBusy && !gameController.whole_game_busy
                                                 onClicked: newPatternAction.trigger()
                                             }
 
@@ -5418,6 +5432,7 @@ menuBar: MenuBar {
 
                                                          RowLayout {
                                                              id: patternInvestigationControls
+                                                             enabled: !root.patternSearchBusy && !gameController.whole_game_busy
 
                                                              Layout.fillWidth: true
                                                              visible: root.playingGame
@@ -5635,7 +5650,7 @@ menuBar: MenuBar {
                                                                  enabled: goBoard.patternSelectionValid
                                                                           && boardPane.selectedGame !== null
                                                                           && gameList.databaseProjectPath.length > 0
-                                                                          && !gameList.searchInProgress
+                                                                          && !root.patternSearchBusy
 
                                                                  onClicked:
                                                                      boardPane.searchSelectedPattern(
@@ -5650,7 +5665,7 @@ menuBar: MenuBar {
                                                                  enabled: goBoard.patternSelectionValid
                                                                           && boardPane.selectedGame !== null
                                                                           && gameList.myGamesProjectPath.length > 0
-                                                                          && !gameList.searchInProgress
+                                                                          && !root.patternSearchBusy
 
                                                                  onClicked:
                                                                      boardPane.searchSelectedPattern(
@@ -5706,7 +5721,7 @@ menuBar: MenuBar {
                                                                      : qsTr("Search Database")
 
                                                                  enabled: gameList.databaseProjectPath.length > 0
-                                                                          && !gameList.searchInProgress
+                                                                          && !root.patternSearchBusy
 
                                                                  onClicked: {
                                                                      boardPane.rememberSearchReturn(
@@ -5735,7 +5750,7 @@ menuBar: MenuBar {
                                                                      : qsTr("Search My Games")
 
                                                                  enabled: gameList.myGamesProjectPath.length > 0
-                                                                          && !gameList.searchInProgress
+                                                                          && !root.patternSearchBusy
 
                                                                  onClicked: {
                                                                      boardPane.rememberSearchReturn(
@@ -5786,7 +5801,7 @@ menuBar: MenuBar {
 
                                                                      ToolTip.visible: hovered
                                                                      ToolTip.text:
-                                                                         qsTr("Return to the source position and resize the current search area")
+                                                                         qsTr("Resize the search area on the current position")
 
                                                                      onClicked:
                                                                          root.josekiSearchUi !== null
@@ -5811,7 +5826,7 @@ menuBar: MenuBar {
                                                              ToolButton {
                                                                  visible: !root.playingGame
                                                                           && boardPane.investigatingSearch
-                                                                 text: qsTr("New search")
+                                                                 text: qsTr("Choose new area")
 
                                                                  onClicked: boardPane.beginNewSearch()
                                                              }
@@ -5821,6 +5836,83 @@ menuBar: MenuBar {
                                                              }
 
                                                          }
+
+                        Flow {
+                            Layout.fillWidth: true
+                            Layout.leftMargin: 8
+                            Layout.rightMargin: 8
+                            spacing: 6
+                            visible: !root.playingGame && root.josekiSearchUi === null
+                                && studyToolsTabs.currentIndex === 1
+                                && boardPane.investigationMode === "pattern"
+                                && goBoard.patternSelectionValid
+                            Button {
+                                text: qsTr("Search this position")
+                                visible: gameList.searchHasRun || boardPane.previousMatchMessage.length > 0
+                                enabled: !root.patternSearchBusy && !gameController.whole_game_busy
+                                    && boardPane.repeatSearchProjectPath.length > 0
+                                onClicked: boardPane.searchSelectedPattern(boardPane.repeatSearchProjectPath)
+                                ToolTip.visible: hovered
+                                ToolTip.text: qsTr("Search the displayed position in %1, keeping the selected area.")
+                                    .arg(boardPane.repeatSearchDatabaseName)
+                            }
+                            Button {
+                                text: qsTr("Find previous match")
+                                enabled: !root.patternSearchBusy && !gameController.whole_game_busy
+                                    && !boardPane.editingPosition && gameController.move_number > 0
+                                    && boardPane.repeatSearchProjectPath.length > 0
+                                onClicked: boardPane.findPreviousMatch()
+                                ToolTip.visible: hovered
+                                ToolTip.text: qsTr("Step back along this game line in %1, keeping the selected area. Stop at the first position with a match.")
+                                    .arg(boardPane.repeatSearchDatabaseName)
+                            }
+                            Button {
+                                text: qsTr("Cancel")
+                                visible: boardPane.previousMatchActive
+                                onClicked: boardPane.previousMatchRunner.cancel()
+                            }
+                            Button {
+                                text: boardPane.previousMatchStart === null ? ""
+                                    : qsTr("Return to move %1").arg(boardPane.previousMatchStart.move)
+                                visible: boardPane.previousMatchStart !== null && !boardPane.previousMatchActive
+                                enabled: !root.patternSearchBusy && !gameController.whole_game_busy
+                                onClicked: {
+                                    if (boardPane.restorePreviousMatchStart()) {
+                                        boardPane.previousMatchStart = null
+                                        boardPane.previousMatchMessage = ""
+                                    } else {
+                                        boardPane.previousMatchMessage = gameController.error_message
+                                    }
+                                }
+                            }
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            Layout.leftMargin: 8
+                            Layout.rightMargin: 8
+                            wrapMode: Text.Wrap
+                            visible: studyToolsTabs.currentIndex === 1
+                                && boardPane.investigationMode === "pattern"
+                                && boardPane.previousMatchMessage.length > 0
+                            text: boardPane.previousMatchMessage
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            Layout.leftMargin: 8
+                            Layout.rightMargin: 8
+                            wrapMode: Text.Wrap
+                            visible: studyToolsTabs.currentIndex === 1
+                                && boardPane.investigationMode === "pattern"
+                                && root.josekiSearchUi === null
+                                && gameList.searchHasRun && !boardPane.previousMatchActive
+                                && boardPane.searchSourceMoveNumber >= 0
+                            text: (gameList.searchInProgress
+                                ? qsTr("Searching move %1…") : qsTr("Results for move %1"))
+                                    .arg(boardPane.searchSourceMoveNumber)
+                                + " · " + boardPane.repeatSearchDatabaseName
+                                + (boardPane.searchPositionChanged
+                                    ? qsTr(" — board position has changed") : "")
+                        }
 
                                                          RowLayout {
                                                              id: patternStatusRow
@@ -6527,7 +6619,8 @@ RowLayout {
                                             }
 
                                             Button {
-                                                text: root.navigationTrial ? qsTr("Home") : qsTr("Close study")
+                                                visible: !root.navigationTrial
+                                                text: qsTr("Close study")
                                                 highlighted: true
 
                                                 ToolTip.visible: hovered
@@ -6731,7 +6824,7 @@ RowLayout {
                             Layout.fillWidth: true
                             spacing: 4
                             enabled: !josekiModel.loading && josekiModel.study_sgf_path.length > 0
-                                     && !gameList.searchInProgress && !gameController.whole_game_busy
+                                     && !root.patternSearchBusy && !gameController.whole_game_busy
                             Button { text: qsTr("Pattern search"); onClicked: root.beginJosekiPatternSearch() }
                             Button { text: qsTr("KataGo"); onClicked: root.beginJosekiPatternSearch(true) }
                             Button {
@@ -7092,11 +7185,17 @@ RowLayout {
                 pendingStudyLabelY = -1
             }
 
-            function searchSelectedPattern(destinationProjectPath) {
+            function searchSelectedPattern(destinationProjectPath, walkingBack, includeHandicap, reusePattern) {
                 if (root.studyPaneMode === "joseki")
                     return false
-                if (destinationProjectPath.length === 0)
+                if (destinationProjectPath.length === 0
+                        || !goBoard.patternSelectionValid
+                        || gameList.searchInProgress
+                        || (previousMatchActive && !walkingBack))
                     return false
+                if (!walkingBack && !reusePattern)
+                    forgetPreviousMatch()
+                lastPatternProjectPath = destinationProjectPath
 
                 investigationMode = "pattern"
 
@@ -7135,8 +7234,16 @@ RowLayout {
                 const bottom = boardPane.patternTop
 
                 goBoard.continuationPoints = []
+                selectingPattern = false
+                clearMatchNavigation()
+                // A new position invalidates cached results in both databases.
+                // Switching databases for the same query keeps its other results.
+                if (!reusePattern) {
+                    gameList.clearSearchResults()
+                    previousSearchProjectPath = ""
+                }
 
-                gameList.searchProject(
+                const started = gameList.searchProject(
                     destinationProjectPath,
                     boardSize,
                     stonesJson,
@@ -7144,14 +7251,14 @@ RowLayout {
                     bottom,
                     width,
                     height,
-                    root.includeHandicapGames)
+                    includeHandicap === undefined ? root.includeHandicapGames : includeHandicap)
 
                 root.patternResultsWorkspaceIsStudy =
                     resultsBelongToStudy
 
                 root.showPatternResults()
 
-                return true
+                return started
             }
 
             function showSamePatternResults(
@@ -7259,7 +7366,7 @@ RowLayout {
                     boardPane.patternBottom)
 
                 return boardPane.searchSelectedPattern(
-                    destinationProjectPath)
+                    destinationProjectPath, false, undefined, true)
             }
 
             property bool editingPosition: false
@@ -7288,6 +7395,138 @@ RowLayout {
             property bool searchSourceEditingPosition: false
             property var searchSourceViewTransform: null
             property string previousSearchProjectPath: ""
+            property int searchSourceMoveNumber: -1
+            property string searchSourceStonesJson: ""
+            readonly property bool searchPositionChanged:
+                selectedGame !== searchSourceGame
+                || gameController.move_number !== searchSourceMoveNumber
+                || gameController.stones_json !== searchSourceStonesJson
+
+            property bool previousMatchActive: false
+            property var previousMatchRunner: null
+            property var previousMatchStart: null
+            property string previousMatchMessage: ""
+            property string lastPatternProjectPath: ""
+            readonly property string repeatSearchProjectPath:
+                gameList.currentSearchProjectPath.length > 0
+                ? gameList.currentSearchProjectPath
+                : lastPatternProjectPath.length > 0 ? lastPatternProjectPath : gameList.projectPath
+
+            readonly property string repeatSearchDatabaseName:
+                repeatSearchProjectPath === gameList.myGamesProjectPath
+                ? qsTr("My games") : qsTr("Professional games")
+
+            Connections {
+                target: gameList
+                function onSearchInProgressChanged() {
+                    if (gameList.searchInProgress || !boardPane.previousMatchActive)
+                        return
+                    const runner = boardPane.previousMatchRunner
+                    const found = gameList.searchModel.matching_games > 0
+                    const cancelled = gameList.searchModel.search_cancelled
+                    const error = gameList.searchErrorMessage
+                    // Let the model finish publishing before clearing results
+                    // or moving to another position.
+                    Qt.callLater(function() {
+                        if (runner !== null && runner === boardPane.previousMatchRunner)
+                            runner.complete(found, cancelled, error)
+                    })
+                }
+            }
+
+            function forgetPreviousMatch() {
+                previousMatchRunner = null
+                previousMatchStart = null
+                previousMatchMessage = ""
+            }
+
+            function restorePreviousMatchStart() {
+                const start = previousMatchStart
+                if (start === null || !gameController.restoreSearchSource())
+                    return false
+                // Keep the found position available to Return to source.
+                if (!gameController.snapshotSearchSource())
+                    return false
+                selectedGame = start.game
+                editingPosition = start.editing
+                const restored = start.node >= 0
+                    ? gameController.showSgfNode(start.node)
+                    : gameController.showPosition(start.move)
+                applyLoadedPosition()
+                clearMatchNavigation()
+                goBoard.setViewTransform(start.transform)
+                patternLeft = start.left
+                patternTop = start.top
+                patternRight = start.right
+                patternBottom = start.bottom
+                goBoard.setPatternSelection(patternLeft, patternTop, patternRight, patternBottom)
+                return restored
+            }
+
+            function findPreviousMatch() {
+                if (root.patternSearchBusy || editingPosition
+                        || gameController.move_number <= 0
+                        || !goBoard.patternSelectionValid
+                        || repeatSearchProjectPath.length === 0)
+                    return false
+                if (!beginSearchSession())
+                    return false
+
+                const start = {
+                    move: gameController.move_number,
+                    node: gameController.sgf_tree_current_node,
+                    game: selectedGame, editing: editingPosition,
+                    transform: goBoard.currentViewTransform(),
+                    left: patternLeft, top: patternTop,
+                    right: patternRight, bottom: patternBottom,
+                    project: repeatSearchProjectPath,
+                    includeHandicap: root.includeHandicapGames
+                }
+                previousMatchStart = start
+                previousMatchActive = true
+                selectingPattern = false
+                previousMatchMessage = qsTr("Looking before move %1…").arg(start.move)
+                previousMatchRunner = PreviousMatch.create({
+                    later: function(step) { Qt.callLater(step) },
+                    position: function(move) {
+                        if (!gameController.showPosition(move))
+                            throw new Error(gameController.error_message)
+                        boardPane.applyLoadedPosition()
+                        boardPane.clearMatchNavigation()
+                        boardPane.previousMatchMessage =
+                            qsTr("Looking for a previous match — move %1 (started at %2)")
+                                .arg(move).arg(start.move)
+                        return PreviousMatch.fingerprint(gameController.stones_json,
+                            start.left, start.top, start.right, start.bottom)
+                    },
+                    search: function() {
+                        return boardPane.searchSelectedPattern(start.project, true, start.includeHandicap)
+                    },
+                    error: function() { return gameList.searchErrorMessage || gameController.error_message },
+                    cancelSearch: function() { gameList.searchModel.cancelSearch() },
+                    finished: function(reason, move, error) {
+                        boardPane.previousMatchActive = false
+                        if (reason === "found") {
+                            boardPane.previousMatchMessage =
+                                qsTr("Previous match found at move %1.").arg(move)
+                            gameList.showSourceContinuationMap()
+                        } else {
+                            const restored = boardPane.restorePreviousMatchStart()
+                            gameList.clearSearchResults()
+                            boardPane.previousMatchMessage = reason === "cancelled"
+                                ? qsTr("Search cancelled.")
+                                : reason === "exhausted"
+                                  ? qsTr("No earlier match found.")
+                                  : qsTr("Search failed: %1").arg(error)
+                            boardPane.previousMatchMessage += restored
+                                ? qsTr(" Returned to move %1.").arg(start.move)
+                                : qsTr(" Could not restore the starting position: %1").arg(gameController.error_message)
+                            if (restored) boardPane.previousMatchStart = null
+                        }
+                    }
+                })
+                return previousMatchRunner.start(start.move)
+            }
 
             property bool comparingContinuations: false
             property string comparisonStep: "A"
@@ -7307,7 +7546,7 @@ RowLayout {
                 Kirigami.Units.gridUnit * 3
 
             readonly property bool investigatingSearch:
-                gameList.searchHasRun && !gameList.searchInProgress
+                gameList.searchHasRun && !root.patternSearchBusy
 
             readonly property bool showingContinuationComparison:
                 gameList.comparisonCandidateA !== null
@@ -7320,6 +7559,8 @@ RowLayout {
                 }
 
                 searchSourceGame = selectedGame
+                searchSourceMoveNumber = gameController.move_number
+                searchSourceStonesJson = gameController.stones_json
                 searchSourceEditingPosition = editingPosition
                 searchSourceViewTransform =
                     goBoard.currentViewTransform()
@@ -7461,95 +7702,29 @@ RowLayout {
             }
 
             function adjustSearchArea() {
-                if (!investigatingSearch)
+                if (root.patternSearchBusy || !goBoard.patternSelectionValid)
                     return false
-
-                /*
-                 * patternLeft/patternTop may currently describe the
-                 * occurrence displayed in a result game.  Preserve the
-                 * geometry of the original query before clearing the
-                 * search results.
-                 */
-                const left = gameList.searchPatternLeft
-                const bottom = gameList.searchPatternBottom
-                const width = gameList.searchPatternWidth
-                const height = gameList.searchPatternHeight
-
-                const sourceGame = searchSourceGame
-                const sourceEditing = searchSourceEditingPosition
-                const sourceTransform = searchSourceViewTransform
-
+                forgetPreviousMatch()
                 previousSearchProjectPath = ""
                 investigationMode = "pattern"
-                comparingContinuations = false
-                comparisonStep = "A"
-
-                /*
-                 * restoreSearchSource consumes the backend snapshot.
-                 * That is intentional here: resizing starts a revised
-                 * search, whose Search action will snapshot the source
-                 * again through beginSearchSession().
-                 */
-                if (!gameController.restoreSearchSource()) {
-                    console.warn(gameController.error_message)
-                    return false
-                }
-
-                selectedGame = sourceGame
-                editingPosition = sourceEditing
-                applyLoadedPosition()
-
-                if (sourceTransform !== null)
-                    goBoard.setViewTransform(sourceTransform)
-
                 gameList.clearSearchResults()
                 clearMatchNavigation()
-
-                patternLeft = left
-                patternRight = left + width - 1
-                patternTop = bottom
-                patternBottom = bottom + height - 1
-
-                goBoard.setPatternSelection(
-                    patternLeft,
-                    patternTop,
-                    patternRight,
-                    patternBottom)
-
-                searchSourceGame = null
-                searchSourceEditingPosition = false
-                searchSourceViewTransform = null
+                selectingPattern = true
                 goBoard.hoverValid = false
-
                 return true
             }
 
             function beginNewSearch() {
+                // Choosing a new area belongs to the board on screen.
+                // Return to source is a separate, explicit navigation action.
+                forgetPreviousMatch()
                 previousSearchProjectPath = ""
                 investigationMode = "pattern"
                 comparingContinuations = false
                 comparisonStep = "A"
-
-                if (!gameController.restoreSearchSource()) {
-                    console.warn(gameController.error_message)
-                    return
-                }
-
-                selectedGame = searchSourceGame
-                editingPosition = searchSourceEditingPosition
-                searchSourceGame = null
-                searchSourceEditingPosition = false
-
-                applyLoadedPosition()
-
-                if (searchSourceViewTransform !== null)
-                    goBoard.setViewTransform(
-                                searchSourceViewTransform)
-
-                searchSourceViewTransform = null
-
                 gameList.clearSearchResults()
                 resetPatternSelection()
+                selectingPattern = true
             }
 
             function clearPatternSelection() {
@@ -7910,6 +8085,8 @@ RowLayout {
             }
 
             function showMove(moveNumber) {
+                if (root.patternSearchBusy)
+                    return
                 if (root.playingGame)
                     return
 
@@ -8007,6 +8184,7 @@ RowLayout {
 
                     Frame {
                         id: sgfTreeFrame
+                        enabled: !root.patternSearchBusy
 
                         anchors.left: parent.left
                         anchors.top: parent.top
@@ -8924,7 +9102,7 @@ RowLayout {
 
                           patternSelectionEnabled: boardPane.selectingPattern && !root.wholeGameReviewActive
                           patternSelectionAdjustable:
-                              !gameList.searchInProgress
+                              !root.patternSearchBusy
                               && (!gameList.searchHasRun || root.showingJosekiQuery)
 
                           onPatternResizeStarted: root.beginJosekiResize()
@@ -9085,7 +9263,7 @@ RowLayout {
                             anchors.verticalCenter: parent.verticalCenter
                             text: qsTr("Return to joseki")
                             enabled: root.josekiSearchUi !== null
-                                     && !gameList.searchInProgress
+                                     && !root.patternSearchBusy
                                      && root.josekiResizeSession === null
                             onClicked: root.endJosekiPatternSearch()
                         }
@@ -9162,6 +9340,7 @@ RowLayout {
 
                     Item {
                         id: moveNavigationRow
+                        enabled: !root.patternSearchBusy
 
                         Layout.fillWidth: true
                         Layout.preferredHeight:
@@ -9183,7 +9362,7 @@ RowLayout {
                                          && gameList.searchHasRun
                                          && !root.showingJosekiQuery
                                 text: qsTr("Search position")
-                                enabled: !gameList.searchInProgress
+                                enabled: !root.patternSearchBusy
                                 onClicked: boardPane.showSamePatternResults(
                                     gameList.currentSearchProjectPath)
                             }

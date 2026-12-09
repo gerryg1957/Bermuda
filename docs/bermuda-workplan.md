@@ -2,9 +2,34 @@
 
 **Status:** Canonical project-wide work plan.
 
-**Last updated:** 8 December 2026.
+**Last updated:** 9 December 2026.
 
 ## Latest workflow update
+
+9 December 2026: Pattern search gains **Search this position** and
+**Find previous match**. Repeating a search uses the displayed board and keeps
+its selected rectangle and database. Finding a previous match walks backwards
+along the active game line and stops at the nearest earlier position with any
+match; it does not rank earlier positions or require a minimum match count.
+Only one database scan runs at a time. Positions whose selected area is
+unchanged since a confirmed miss are skipped. Cancel, failure or reaching the
+start without a match restores the starting position; after a match, Return to
+move restores that position even after opening a result game.
+
+Results identify their source move and database, and indicate when the board
+has changed. Adjust area and Choose new area work on the displayed position
+without restoring an old search source. Return to source remains explicit.
+The embedded results table now follows its Study host rather than the hidden
+catalogue tab, and completed empty searches show a placeholder. Study and
+Report card each show a single Home button at the upper left.
+
+Validation: asynchronous search tests and a Qt 6 workflow/control harness cover
+first-match stopping, unchanged areas, cancellation and late callbacks, errors,
+start-of-game exhaustion, exact starting-node return, repeat-search inputs and
+wrapping controls. Qt 6 parses all three changed QML files. Gerry confirmed the desktop build
+and workflow checks on 9 December 2026. GPU database
+search remains a separate future investigation.
+
 
 8 December 2026: ROCm accepted for Gerry's native RX 9070 XT development setup.
 KataGo 1.18.1 (revision 92ee95c0a4b25fec214da00951ab69e97e207729), built

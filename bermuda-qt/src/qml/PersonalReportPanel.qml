@@ -117,10 +117,10 @@ Frame {
     }
     contentItem: ColumnLayout {
         spacing: 10
+        Button { text: qsTr("Home"); onClicked: panel.closeReport() }
         RowLayout {
             Layout.fillWidth: true
             Label { text: qsTr("My games · Report card"); font.pixelSize: 22; font.bold: true; Layout.fillWidth: true; wrapMode: Text.Wrap }
-            Button { text: qsTr("Back to Home"); onClicked: panel.closeReport() }
         }
         Flow {
             Layout.fillWidth: true

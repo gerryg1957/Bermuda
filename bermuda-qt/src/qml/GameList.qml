@@ -8,6 +8,7 @@ import org.bermuda.app
 Kirigami.AbstractCard {
     id: root
     property Item searchResultsHost: null
+    property bool searchSequenceInProgress: false
 
     property bool libraryNavigation: false
     onLibraryNavigationChanged: {
@@ -257,8 +258,11 @@ Kirigami.AbstractCard {
         if (searchInProgress)
             resetSearchResultFilters()
 
-        if (!searchInProgress && nextMoveDistribution !== null)
-            Qt.callLater(showSourceContinuationMap)
+        if (!searchInProgress && !searchSequenceInProgress && nextMoveDistribution !== null)
+            Qt.callLater(function() {
+                if (!root.searchInProgress && !root.searchSequenceInProgress)
+                    root.showSourceContinuationMap()
+            })
     }
 
     readonly property bool searchResultsSelected:
@@ -873,6 +877,7 @@ Kirigami.AbstractCard {
         } else {
             console.warn(targetModel.error_message)
         }
+        return started
     }
 
     function appearanceCountText(count) {
@@ -1906,16 +1911,17 @@ Kirigami.AbstractCard {
         // Reuse the same table and search model in the study workspace.
         ColumnLayout {
             id: searchResultsTable
+            enabled: !root.searchSequenceInProgress
             parent: root.searchResultsHost !== null ? root.searchResultsHost : catalogueContent
             Layout.fillWidth: true
             Layout.fillHeight: true
             spacing: 0
-            visible: mainTabs.currentIndex === 2
+            visible: root.searchResultsHost !== null || mainTabs.currentIndex === 2
             Rectangle {
                 Layout.fillWidth: true
                 implicitHeight: searchHeaderRow.implicitHeight
                 clip: true
-                visible: mainTabs.currentIndex === 2
+                visible: root.searchResultsHost !== null || mainTabs.currentIndex === 2
                 color: Kirigami.Theme.alternateBackgroundColor
 
                 RowLayout {
@@ -2096,7 +2102,7 @@ Kirigami.AbstractCard {
 
             Kirigami.Separator {
                 Layout.fillWidth: true
-                visible: mainTabs.currentIndex === 2
+                visible: root.searchResultsHost !== null || mainTabs.currentIndex === 2
             }
 
             ListView {
@@ -2108,7 +2114,7 @@ Kirigami.AbstractCard {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
 
-                visible: mainTabs.currentIndex === 2
+                visible: root.searchResultsHost !== null || mainTabs.currentIndex === 2
 
                 clip: true
                 model: searchModel
@@ -2266,10 +2272,6 @@ Kirigami.AbstractCard {
                     spacing: Kirigami.Units.largeSpacing
                     visible:
                         searchView.count === 0
-                        && (!root.searchHasRun
-                            || root.searchInProgress
-                            || searchModel.search_cancelled
-                            || searchModel.error_message.length > 0)
 
                     Kirigami.PlaceholderMessage {
                         Layout.alignment: Qt.AlignHCenter
@@ -2351,7 +2353,7 @@ Kirigami.AbstractCard {
 
                     Button {
                         Layout.alignment: Qt.AlignHCenter
-                        visible: root.searchInProgress
+                        visible: root.searchInProgress && !root.searchSequenceInProgress
 
                         text: searchModel.cancel_requested
                             ? qsTr("Cancelling…")
