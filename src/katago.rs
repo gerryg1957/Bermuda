@@ -1,6 +1,7 @@
 use std::{
     collections::HashMap,
-    io::{BufRead, BufReader, Write},
+    ffi::OsStr,
+    io::{BufRead, BufReader, Read, Write},
     path::PathBuf,
     process::{Child, ChildStdin, Command, Stdio},
     sync::{Arc, Mutex, mpsc::{self, Receiver, RecvTimeoutError}},
@@ -61,15 +62,26 @@ pub struct AnalysisResult {
     pub warnings: Vec<String>,
 }
 
+/// Where the network and analysis configuration come from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KataGoEngine {
+    /// KataGo on this computer, with these files.
+    Local { model: PathBuf, config: PathBuf },
+    /// A program that runs KataGo elsewhere, with its own network and
+    /// configuration, and speaks KataGo's analysis protocol. The name is the
+    /// user's, shown with the analysis.
+    Remote { name: String },
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KataGoConfiguration {
     pub executable: PathBuf,
-    pub model: PathBuf,
-    pub config: PathBuf,
+    pub engine: KataGoEngine,
     pub working_directory: PathBuf,
 }
 
 impl KataGoConfiguration {
+    /// KataGo on this computer.
     pub fn new(
         executable: impl Into<PathBuf>,
         model: impl Into<PathBuf>,
@@ -78,10 +90,48 @@ impl KataGoConfiguration {
     ) -> Self {
         Self {
             executable: executable.into(),
-            model: model.into(),
-            config: config.into(),
+            engine: KataGoEngine::Local {
+                model: model.into(),
+                config: config.into(),
+            },
             working_directory: working_directory.into(),
         }
+    }
+
+    /// A program that runs KataGo elsewhere.
+    pub fn remote(
+        executable: impl Into<PathBuf>,
+        name: impl Into<String>,
+        working_directory: impl Into<PathBuf>,
+    ) -> Self {
+        Self {
+            executable: executable.into(),
+            engine: KataGoEngine::Remote { name: name.into() },
+            working_directory: working_directory.into(),
+        }
+    }
+
+    /// The user's name for a remote engine; `None` for a local one.
+    pub fn remote_name(&self) -> Option<&str> {
+        match &self.engine {
+            KataGoEngine::Local { .. } => None,
+            KataGoEngine::Remote { name } => Some(name),
+        }
+    }
+
+    /// Arguments for KataGo's analysis engine. A remote engine chooses its
+    /// own network and configuration, but must pass the override on.
+    fn analysis_arguments(&self) -> Vec<&OsStr> {
+        let mut arguments = vec![OsStr::new("analysis")];
+        if let KataGoEngine::Local { model, config } = &self.engine {
+            arguments.extend([OsStr::new("-model"), model.as_os_str()]);
+            arguments.extend([OsStr::new("-config"), config.as_os_str()]);
+        }
+        arguments.extend([
+            OsStr::new("-override-config"),
+            OsStr::new("reportAnalysisWinratesAs=BLACK"),
+        ]);
+        arguments
     }
 }
 
@@ -219,6 +269,59 @@ pub enum AnalysisOutcome {
     Terminated,
 }
 
+/// Request id Bermuda uses for KataGo's `query_version` action.
+pub const IDENTIFY_REQUEST_ID: &str = "bermuda-identify";
+
+/// What an engine reported for KataGo's `query_version` action.
+///
+/// An engine that answered with an error (a KataGo too old to know the
+/// action) reports nothing. A program that runs KataGo elsewhere may add an
+/// `identity` section describing the engine at the other end; see
+/// `docs/katago-integration.md`. It is kept only when it names the network
+/// and its SHA-256, and is otherwise treated as absent.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct EngineVersion {
+    pub version: Option<String>,
+    pub git_hash: Option<String>,
+    pub identity: Option<serde_json::Map<String, serde_json::Value>>,
+}
+
+impl EngineVersion {
+    /// Parse a `query_version` answer. Errors from the engine report nothing.
+    pub fn from_reply(json: &str) -> Result<Self> {
+        let value: serde_json::Value =
+            serde_json::from_str(json).context("parsing KataGo version answer")?;
+        if value.get("error").is_some() {
+            return Ok(Self::default());
+        }
+        let text = |key: &str| {
+            value
+                .get(key)
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .map(str::to_owned)
+        };
+        let identity = value
+            .get("identity")
+            .and_then(serde_json::Value::as_object)
+            .filter(|identity| {
+                ["network", "network_sha256"].iter().all(|key| {
+                    identity
+                        .get(*key)
+                        .and_then(serde_json::Value::as_str)
+                        .is_some_and(|text| !text.trim().is_empty())
+                })
+            })
+            .cloned();
+        Ok(Self {
+            version: text("version"),
+            git_hash: text("git_hash"),
+            identity,
+        })
+    }
+}
+
 /// A lightweight handle that may write control messages while another thread
 /// is blocked waiting for an analysis response.
 ///
@@ -249,11 +352,65 @@ impl KataGoControl {
     }
 }
 
+/// The latest line an engine wrote to its standard error, for showing while
+/// Bermuda waits for it (a remote engine connecting, a GPU being tuned).
+#[derive(Clone, Default)]
+pub struct EngineMessages(Arc<Mutex<Option<String>>>);
+
+impl EngineMessages {
+    /// Lines longer than this are cut, to fit a status line.
+    const MAX_CHARS: usize = 160;
+
+    pub fn latest(&self) -> Option<String> {
+        self.0.lock().ok().and_then(|latest| latest.clone())
+    }
+
+    fn record(&self, line: &[u8]) {
+        let line = String::from_utf8_lossy(line);
+        let line = line.trim();
+        if line.is_empty() {
+            return;
+        }
+        let mut shown: String = line.chars().take(Self::MAX_CHARS).collect();
+        if line.chars().nth(Self::MAX_CHARS).is_some() {
+            shown.push('…');
+        }
+        if let Ok(mut latest) = self.0.lock() {
+            *latest = Some(shown);
+        }
+    }
+
+    /// Read an engine's standard error until it closes, always draining it so
+    /// that a chatty engine never blocks, keeping the latest line and passing
+    /// everything on to Bermuda's own standard error.
+    fn drain(&self, stderr: impl Read) {
+        let mut reader = BufReader::new(stderr);
+        let mut line = Vec::new();
+        loop {
+            line.clear();
+            match reader.read_until(b'\n', &mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {
+                    // Tests keep the engine's messages out of their output.
+                    #[cfg(not(test))]
+                    let _ = std::io::stderr().write_all(&line);
+                    self.record(&line);
+                }
+            }
+        }
+    }
+}
+
 pub struct KataGoProcess {
     child: Option<Child>,
     stdin: Arc<Mutex<Option<ChildStdin>>>,
     responses: Receiver<std::io::Result<String>>,
     reader: Option<JoinHandle<()>>,
+    messages: EngineMessages,
+    /// A `query_version` has been sent and not yet answered.
+    identify_pending: bool,
+    /// An answer read while waiting for analysis, not yet collected.
+    identified: Option<EngineVersion>,
 }
 
 impl KataGoProcess {
@@ -266,16 +423,10 @@ impl KataGoProcess {
         }
         let mut child = command
             .current_dir(&configuration.working_directory)
-            .arg("analysis")
-            .arg("-model")
-            .arg(&configuration.model)
-            .arg("-config")
-            .arg(&configuration.config)
-            .arg("-override-config")
-            .arg("reportAnalysisWinratesAs=BLACK")
+            .args(configuration.analysis_arguments())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
+            .stderr(Stdio::piped())
             .spawn()
             .with_context(|| {
                 format!(
@@ -293,6 +444,23 @@ impl KataGoProcess {
             .stdout
             .take()
             .expect("KataGo stdout was configured as piped");
+
+        let stderr = child
+            .stderr
+            .take()
+            .expect("KataGo stderr was configured as piped");
+
+        let messages = EngineMessages::default();
+        let message_reader = messages.clone();
+        if let Err(error) = std::thread::Builder::new()
+            .name("bermuda-katago-stderr".to_owned())
+            .spawn(move || message_reader.drain(stderr))
+        {
+            // An engine whose messages aren't read could block writing them.
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(error).context("starting the KataGo message reader");
+        }
 
         let (sender, responses) = mpsc::channel();
         let reader = match thread::Builder::new().name("bermuda-katago-output".into()).spawn(move || {
@@ -313,7 +481,101 @@ impl KataGoProcess {
             stdin: Arc::new(Mutex::new(Some(stdin))),
             responses,
             reader: Some(reader),
+            messages,
+            identify_pending: false,
+            identified: None,
         })
+    }
+
+    /// Ask the engine for its KataGo version without waiting for the answer.
+    ///
+    /// The answer is collected by `identify`, or, if analysis is requested
+    /// first, read while waiting for it and kept for `take_identified`. An
+    /// engine that never answers still analyses normally.
+    pub fn request_identity(&mut self) -> Result<()> {
+        let mut guard = self
+            .stdin
+            .lock()
+            .map_err(|_| anyhow::anyhow!("KataGo stdin mutex is poisoned"))?;
+
+        let stdin = guard.as_mut().context("KataGo stdin is already closed")?;
+
+        writeln!(
+            stdin,
+            "{}",
+            serde_json::json!({"id": IDENTIFY_REQUEST_ID, "action": "query_version"})
+        )
+        .context("writing KataGo version query")?;
+
+        stdin.flush().context("flushing KataGo version query")?;
+        self.identify_pending = true;
+        Ok(())
+    }
+
+    /// Ask the engine for its KataGo version and wait for the answer.
+    pub fn identify(&mut self) -> Result<EngineVersion> {
+        loop {
+            if let Some(version) = self.poll_identity(Duration::from_secs(60))? {
+                return Ok(version);
+            }
+        }
+    }
+
+    /// Ask the engine for its KataGo version, if not yet asked, and wait up
+    /// to `timeout` for the answer, so that callers can check for a pause.
+    pub fn poll_identity(&mut self, timeout: Duration) -> Result<Option<EngineVersion>> {
+        if let Some(version) = self.identified.take() {
+            return Ok(Some(version));
+        }
+        if !self.identify_pending {
+            self.request_identity()?;
+        }
+        let line = match self.responses.recv_timeout(timeout) {
+            Ok(line) => line.context("reading KataGo version answer")?,
+            Err(RecvTimeoutError::Timeout) => return Ok(None),
+            Err(RecvTimeoutError::Disconnected) => {
+                bail!("KataGo closed stdout before answering the version query")
+            }
+        };
+        let line = line.trim();
+        if line.is_empty() {
+            return Ok(None);
+        }
+        if let Some(version) = self.version_answer(line)? {
+            return Ok(Some(version));
+        }
+        let notice: ProtocolNotice =
+            serde_json::from_str(line).context("parsing KataGo protocol message")?;
+        // Only termination acknowledgements may arrive before the answer.
+        if notice.action.as_deref() != Some("terminate") {
+            bail!("KataGo sent an unexpected message while answering the version query");
+        }
+        Ok(None)
+    }
+
+    /// The version answer read while waiting for analysis, if any.
+    pub fn take_identified(&mut self) -> Option<EngineVersion> {
+        self.identified.take()
+    }
+
+    /// Recognise the answer to Bermuda's `query_version`, including an error
+    /// answer from an engine that does not know the action.
+    fn version_answer(&mut self, line: &str) -> Result<Option<EngineVersion>> {
+        if !self.identify_pending {
+            return Ok(None);
+        }
+        let notice: ProtocolNotice =
+            serde_json::from_str(line).context("parsing KataGo protocol message")?;
+        if notice.id.as_deref() != Some(IDENTIFY_REQUEST_ID) {
+            return Ok(None);
+        }
+        self.identify_pending = false;
+        Ok(Some(EngineVersion::from_reply(line)?))
+    }
+
+    /// The engine's latest standard-error line, updated as it writes.
+    pub fn messages(&self) -> EngineMessages {
+        self.messages.clone()
     }
 
     pub fn control(&self) -> KataGoControl {
@@ -375,6 +637,11 @@ impl KataGoProcess {
         };
         let line = line.trim();
         if line.is_empty() { return Ok(None); }
+        // The answer to Bermuda's version query is kept for `take_identified`.
+        if let Some(version) = self.version_answer(line)? {
+            self.identified = Some(version);
+            return Ok(None);
+        }
         let notice: ProtocolNotice = serde_json::from_str(line).context("parsing KataGo protocol message")?;
         if notice.action.as_deref() == Some("terminate") { return Ok(None); }
         let request = notice.id.as_deref().map(|id| {
@@ -728,6 +995,47 @@ fn parse_vertex(value: &str, board_size: u8) -> Result<AnalysisVertex> {
     Ok(AnalysisVertex::Point(AnalysisPoint { x, y: row - 1 }))
 }
 
+/// Fake engines for tests: Python scripts run through a shell wrapper.
+///
+/// Executing a file just written can fail with ETXTBSY while other test
+/// threads fork. So each directory gets one wrapper, written once and probed
+/// until it runs, and each fake engine is a symlink to it running the script
+/// beside the link, which is plain data and can be rewritten freely.
+#[cfg(all(test, unix))]
+pub(crate) mod fake_engine {
+    use std::{
+        os::unix::fs::PermissionsExt,
+        path::{Path, PathBuf},
+        process::{Command, Stdio},
+    };
+
+    /// Make `directory/name` an engine running the Python `script`.
+    pub(crate) fn install(directory: &Path, name: &str, script: &str) -> PathBuf {
+        let wrapper = directory.join(".fake-engine");
+        if !wrapper.exists() {
+            std::fs::write(&wrapper, "#!/bin/sh\nexec python3 \"$0.py\" \"$@\"\n").unwrap();
+            std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+            // Runs `.fake-engine.py`, which doesn't exist: harmless.
+            while let Err(error) = Command::new(&wrapper)
+                .stdin(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+            {
+                assert_eq!(error.raw_os_error(), Some(26), "{error}");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+        let program = directory.join(name);
+        let mut script_path = program.clone().into_os_string();
+        script_path.push(".py");
+        std::fs::write(script_path, script).unwrap();
+        if !program.exists() {
+            std::os::unix::fs::symlink(&wrapper, &program).unwrap();
+        }
+        program
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -993,5 +1301,190 @@ mod tests {
         let vertex = AnalysisVertex::Point(AnalysisPoint { x: 8, y: 0 });
 
         assert_eq!(format_vertex(vertex, 19).unwrap(), "J1");
+    }
+
+    #[test]
+    fn parses_version_answer_with_and_without_identity() {
+        let full = EngineVersion::from_reply(
+            r#"{"id":"bermuda-identify","action":"query_version","version":"1.18.1","git_hash":"abc",
+                "identity":{"network":"kata1-b18","network_sha256":"0123","analysis_config_sha256":"4567",
+                "forwarder":"wrapper 0.2","server_revision":"r1"}}"#,
+        )
+        .expect("parse full answer");
+        assert_eq!(full.version.as_deref(), Some("1.18.1"));
+        assert_eq!(full.git_hash.as_deref(), Some("abc"));
+        let identity = full.identity.expect("identity kept");
+        assert_eq!(identity["network_sha256"], "0123");
+        assert_eq!(identity["server_revision"], "r1");
+
+        let plain = EngineVersion::from_reply(
+            r#"{"id":"bermuda-identify","action":"query_version","version":"1.18.1","git_hash":"abc"}"#,
+        )
+        .expect("parse plain answer");
+        assert_eq!(plain.version.as_deref(), Some("1.18.1"));
+        assert!(plain.identity.is_none());
+
+        // Without the network's hash the section cannot identify anything.
+        let incomplete = EngineVersion::from_reply(
+            r#"{"id":"bermuda-identify","version":"1.18.1","identity":{"network":"kata1-b18","network_sha256":" "}}"#,
+        )
+        .expect("parse incomplete answer");
+        assert_eq!(incomplete.version.as_deref(), Some("1.18.1"));
+        assert!(incomplete.identity.is_none());
+
+        let error = EngineVersion::from_reply(
+            r#"{"id":"bermuda-identify","error":"Unknown action: query_version"}"#,
+        )
+        .expect("parse error answer");
+        assert_eq!(error, EngineVersion::default());
+    }
+
+    /// A fake engine that answers `query_version` with `answer` (JSON, or
+    /// `null` for no answer at all) and analyses any position instantly.
+    #[cfg(unix)]
+    fn fake_engine(directory: &std::path::Path, answer: &str) -> KataGoConfiguration {
+        let executable = super::fake_engine::install(
+            directory,
+            "engine",
+            &format!(
+                r#"#!/usr/bin/env python3
+import sys,json
+ANSWER=json.loads({answer:?})
+for line in sys.stdin:
+ r=json.loads(line)
+ if r.get('action')=='query_version':
+  if ANSWER is not None: print(json.dumps(dict(ANSWER,id=r['id'])),flush=True)
+  continue
+ if r.get('action'): continue
+ print(json.dumps({{'id':r['id'],'turnNumber':len(r['moves']),'isDuringSearch':False,'rootInfo':{{'currentPlayer':'B','visits':10,'scoreLead':1,'winrate':0.5}},'moveInfos':[{{'move':'pass','visits':10,'scoreLead':1,'winrate':0.5,'pv':['pass']}}]}}),flush=True)
+"#
+            ),
+        );
+        KataGoConfiguration::new(
+            executable,
+            directory.join("model"),
+            directory.join("config"),
+            directory,
+        )
+    }
+
+    #[cfg(unix)]
+    fn empty_board(id: &str) -> AnalysisRequest {
+        AnalysisRequest {
+            id: id.to_owned(),
+            board_size: 19,
+            rules: "japanese".to_owned(),
+            komi: 6.5,
+            initial_stones: Vec::new(),
+            initial_player: Colour::Black,
+            moves: Vec::new(),
+            max_visits: 10,
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn identifies_engine_then_analyses() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let configuration = fake_engine(
+            directory.path(),
+            r#"{"action":"query_version","version":"1.18.1","git_hash":"abc"}"#,
+        );
+        let mut process = KataGoProcess::start(&configuration)?;
+        let version = process.identify()?;
+        assert_eq!(version.version.as_deref(), Some("1.18.1"));
+        assert_eq!(version.git_hash.as_deref(), Some("abc"));
+        assert_eq!(process.analyse(&empty_board("after"))?.id, "after");
+        assert!(process.take_identified().is_none());
+        process.shutdown()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn version_answer_is_collected_while_waiting_for_analysis() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let configuration = fake_engine(
+            directory.path(),
+            r#"{"action":"query_version","version":"1.18.1"}"#,
+        );
+        let mut process = KataGoProcess::start(&configuration)?;
+        process.request_identity()?;
+        assert_eq!(process.analyse(&empty_board("first"))?.id, "first");
+        let version = process.take_identified().expect("answer kept");
+        assert_eq!(version.version.as_deref(), Some("1.18.1"));
+        assert!(version.git_hash.is_none());
+        process.shutdown()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn engines_without_a_version_still_analyse() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+
+        // An engine that never answers the query.
+        let configuration = fake_engine(directory.path(), "null");
+        let mut process = KataGoProcess::start(&configuration)?;
+        process.request_identity()?;
+        assert_eq!(process.analyse(&empty_board("silent"))?.id, "silent");
+        assert!(process.take_identified().is_none());
+        process.shutdown()?;
+
+        // A KataGo too old to know the action answers with an error.
+        let configuration = fake_engine(directory.path(), r#"{"error":"Unknown action"}"#);
+        let mut process = KataGoProcess::start(&configuration)?;
+        assert_eq!(process.identify()?, EngineVersion::default());
+        assert_eq!(process.analyse(&empty_board("old"))?.id, "old");
+        process.request_identity()?;
+        assert_eq!(process.analyse(&empty_board("again"))?.id, "again");
+        assert_eq!(process.take_identified(), Some(EngineVersion::default()));
+        process.shutdown()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn passes_files_only_to_local_engines() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let executable = super::fake_engine::install(
+            directory.path(),
+            "engine",
+            r#"#!/usr/bin/env python3
+import sys,json
+with open('args.json','w') as f: json.dump(sys.argv[1:],f)
+for line in sys.stdin:
+ r=json.loads(line)
+ print(json.dumps({'id':r['id'],'action':'query_version','version':'1.18.1'}),flush=True)
+"#,
+        );
+        let arguments = |configuration: &KataGoConfiguration| -> Result<serde_json::Value> {
+            let mut process = KataGoProcess::start(configuration)?;
+            process.identify()?;
+            process.shutdown()?;
+            Ok(serde_json::from_str(&std::fs::read_to_string(
+                directory.path().join("args.json"),
+            )?)?)
+        };
+        let local = KataGoConfiguration::new(&executable, "/n.bin.gz", "/a.cfg", directory.path());
+        assert_eq!(
+            arguments(&local)?,
+            serde_json::json!([
+                "analysis",
+                "-model",
+                "/n.bin.gz",
+                "-config",
+                "/a.cfg",
+                "-override-config",
+                "reportAnalysisWinratesAs=BLACK"
+            ])
+        );
+        let remote = KataGoConfiguration::remote(&executable, "cloud", directory.path());
+        assert_eq!(
+            arguments(&remote)?,
+            serde_json::json!([
+                "analysis",
+                "-override-config",
+                "reportAnalysisWinratesAs=BLACK"
+            ])
+        );
+        Ok(())
     }
 }

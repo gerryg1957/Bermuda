@@ -101,31 +101,49 @@ pub fn create_selected_with_limit(project: &Project, analysis: &Path, config: &K
     Ok(batch)
 }
 
-pub fn configuration(batch: &Batch, working: &Path) -> Result<KataGoConfiguration> {
+/// The engine to resume a queue with: the local files it was created with,
+/// or the current remote engine (`current`), wherever its program now is.
+pub fn configuration(batch: &Batch, working: &Path, current: Option<&KataGoConfiguration>) -> Result<KataGoConfiguration> {
     let run = batch.jobs.get(batch.completed).context("Queue already complete")?;
-    Ok(KataGoConfiguration::new(&run.provenance.executable, &run.provenance.network,
-        &run.provenance.config, working))
+    game_analysis::configuration_for_run(&run.provenance, current, working).with_context(|| format!(
+        "This queue was created with the remote engine \"{}\". Choose it in Set up KataGo to resume, or clear the queue.",
+        run.provenance.remote.as_ref().map(|remote| remote.name.as_str()).unwrap_or_default()))
 }
 
 /// The queue advances only after the last position is saved. Replaying a queue
 /// checkpoint after a crash simply restores the already-complete analysis run.
+/// `waiting` hears (game index, games, what the engine is doing) while it is slow.
 pub fn run(project: &Project, mut batch: Batch, analysis: &Path, config: &KataGoConfiguration,
-    stop: &AtomicBool, mut progress: impl FnMut(usize, usize, &GameAnalysis) -> bool) -> Result<Batch> {
+    stop: &AtomicBool, mut progress: impl FnMut(usize, usize, &GameAnalysis) -> bool,
+    mut waiting: impl FnMut(usize, usize, &str)) -> Result<Batch> {
     if batch.completed == batch.jobs.len() { return Ok(batch); }
-    let first = &batch.jobs[batch.completed];
-    let checked = game_analysis::prepare(first.request.clone(), first.title.clone(), config, stop)?;
-    ensure!(checked.run_id == first.run_id,
-        "Engine files changed since this queue was created. Restore them, or clear the queue and start again; saved analysis is retained");
+    let remote = config.remote_name().is_some();
+    if !remote {
+        let first = &batch.jobs[batch.completed];
+        let checked = game_analysis::prepare(first.request.clone(), first.title.clone(), config, stop)?;
+        ensure!(checked.run_id == first.run_id,
+            "Engine files changed since this queue was created. Restore them, or clear the queue and start again; saved analysis is retained");
+    }
     let store = AnalysisStore::open(analysis)?;
     while batch.completed < batch.jobs.len() && !stop.load(Ordering::Relaxed) {
         let index = batch.completed;
         let total = batch.jobs.len();
-        let finished = game_analysis::analyse_game(batch.jobs[index].clone(), config, &store, stop,
+        let job = &batch.jobs[index];
+        let mut waiting = |status: &str| waiting(index, total, status);
+        // A remote engine is identified afresh for each game: it may have changed.
+        let engine = if remote {
+            let (checked, engine) = game_analysis::identify_run(job.request.clone(), job.title.clone(), config, stop, job.focus_turn, &mut waiting)?;
+            ensure!(checked.run_id == job.run_id,
+                "The remote engine has changed since this queue was created ({}). Clear the queue to continue with the new engine; saved analysis is kept.",
+                job.provenance.engine_change(&checked.provenance));
+            engine
+        } else { None };
+        let finished = game_analysis::analyse_game_with(job.clone(), engine, config, &store, stop,
             |run, _| {
                 let keep_going = progress(index, total, run);
                 if !keep_going { stop.store(true, Ordering::Relaxed); }
                 keep_going
-            })?;
+            }, &mut waiting)?;
         if !finished.complete() { break; }
         batch.completed += 1;
         save(project, &batch)?;
@@ -186,12 +204,12 @@ mod tests {
         let paused = run(&project, load(&project)?.unwrap(), &analysis, &config, &stop, |_,_,r| {
             assert_eq!(r.results.len(), 1);
             false
-        })?;
+        }, |_,_,_| {})?;
         assert_eq!(paused.completed, 0);
         assert_eq!(load(&project)?.unwrap().completed, 0);
         stop.store(false, Ordering::Relaxed);
         std::fs::write(&network, "changed")?;
-        assert!(run(&project, paused.clone(), &analysis, &config, &stop, |_,_,_| true).is_err());
+        assert!(run(&project, paused.clone(), &analysis, &config, &stop, |_,_,_| true, |_,_,_| {}).is_err());
         assert_eq!(store.load(&first.run_id)?.results.len(), 1);
         std::fs::write(&network, "fixture")?;
         // Simulate a crash after position commits but before the queue advances.
@@ -203,13 +221,63 @@ mod tests {
                 saved.results.push(next);
             }
         }
-        let complete = run(&project, load(&project)?.unwrap(), &analysis, &config, &stop, |_,_,_| true)?;
+        let complete = run(&project, load(&project)?.unwrap(), &analysis, &config, &stop, |_,_,_| true, |_,_,_| {})?;
         assert_eq!(complete.completed, 2);
         assert_eq!(summary(&project)?["remaining"], 0);
         clear(&project)?;
         assert!(load(&project)?.is_none());
         assert!(store.load(&first.run_id)?.complete());
         assert!(create(&project, &analysis, &config, 10, "japanese", 6.5, &stop).is_err());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn remote_queue_resumes_with_a_moved_program_and_refuses_a_changed_engine() -> Result<()> {
+        use crate::game_analysis::tests::{remote_fixture, reported, set_answer};
+        let temp = tempfile::tempdir()?;
+        let project = crate::project_manager::ProjectManager::new().create("Personal", temp.path().join("project"))?;
+        for (index, sgf) in [
+            "(;SZ[19]PB[me_online]PW[other]KM[7.5]DT[2026-10-29];B[aa];W[bb])",
+            "(;SZ[19]PB[other]PW[me_online]DT[2026-10-28];B[cc];W[dd])",
+        ].iter().enumerate() {
+            let record = crate::extract_main_variation(&crate::parse_collection(sgf.as_bytes())?)?;
+            project.importer()?.import_record("Test", "1", &format!("game-{index}"), &record)?;
+        }
+        let db = crate::database::open(&project.database_root())?;
+        let source: i64 = db.query_row("SELECT id FROM sources WHERE name='Test'", [], |r| r.get(0))?;
+        drop(db);
+        project.player_directory()?.save_my_names(None, "Me", &[(source, "me_online".into())])?;
+        let analysis = temp.path().join("analysis.sqlite3");
+        let stop = AtomicBool::new(false);
+        let config = remote_fixture(temp.path(), "forwarder", "cloud", reported("1.18.1", "net", "cfg", "f", "r1"));
+        let batch = create(&project, &analysis, &config, 10, "japanese", 6.5, &stop)?;
+        assert_eq!(batch.jobs.len(), 2);
+        assert!(batch.jobs.iter().all(|job| job.provenance.remote.is_some()));
+        // Resuming needs the current remote engine; its program may have moved.
+        let error = configuration(&batch, temp.path(), None).err().unwrap();
+        assert_eq!(error.to_string(), "This queue was created with the remote engine \"cloud\". Choose it in Set up KataGo to resume, or clear the queue.");
+        let local = KataGoConfiguration::new("/k", "/n", "/c", temp.path());
+        assert!(configuration(&batch, temp.path(), Some(&local)).is_err());
+        let moved = remote_fixture(temp.path(), "moved-forwarder", "cloud", reported("1.18.1", "net", "cfg", "f2", "r2"));
+        assert_eq!(configuration(&batch, temp.path(), Some(&moved))?, moved);
+        // Pause during the first game, then resume with the moved program.
+        let paused = run(&project, batch, &analysis, &moved, &stop, |_, _, r| r.results.is_empty(), |_, _, _| {})?;
+        assert_eq!(paused.completed, 0);
+        let store = AnalysisStore::open(&analysis)?;
+        // A second full reply may already have arrived when Pause is observed.
+        let saved = store.load(&paused.jobs[0].run_id)?.results.len();
+        assert!((1..=2).contains(&saved));
+        stop.store(false, Ordering::Relaxed);
+        // A different network is refused, and the saved position is kept.
+        set_answer(temp.path(), reported("1.18.1", "other", "cfg", "f2", "r2"));
+        let error = run(&project, paused.clone(), &analysis, &moved, &stop, |_, _, _| true, |_, _, _| {}).err().unwrap();
+        assert_eq!(error.to_string(), "The remote engine has changed since this queue was created (network kata1-b18: SHA-256 net… → other…). Clear the queue to continue with the new engine; saved analysis is kept.");
+        assert_eq!(store.load(&paused.jobs[0].run_id)?.results.len(), saved);
+        set_answer(temp.path(), reported("1.18.1", "net", "cfg", "f2", "r2"));
+        let complete = run(&project, paused, &analysis, &moved, &stop, |_, _, _| true, |_, _, _| {})?;
+        assert_eq!(complete.completed, 2);
+        assert!(complete.jobs.iter().all(|job| store.load(&job.run_id).unwrap().complete()));
         Ok(())
     }
 }

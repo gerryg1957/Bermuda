@@ -242,7 +242,7 @@ body{font:16px/1.5 system-ui,sans-serif;color:#202e35;max-width:1050px;margin:32
         } else {
             out.push_str("<p>This game is excluded from personal statistics because your colour was not identified when the group was saved.</p>");
         }
-        write!(out,"<h3>Analysis record</h3><p>Run: {} · original analysis created {}<br>Bermuda {} · policy {}</p><pre>Engine SHA-256: {}\nNetwork SHA-256: {}\nConfiguration SHA-256: {}\nScore perspective: {}</pre><p class=no-print><a download=\"analysis-{}.json\" href=\"data:application/json,{}\">Download preserved analysis, including candidates (JSON)</a></p></section>",escape(&run.run_id),timestamp(run.provenance.created_at),escape(&run.provenance.bermuda_version),run.provenance.policy,escape(&run.provenance.engine_sha256),escape(&run.provenance.network_sha256),escape(&run.provenance.config_sha256),escape(&run.provenance.score_perspective),m.game_id,download(&serde_json::to_string_pretty(run)?)).unwrap();
+        write!(out,"<h3>Analysis record</h3><p>Run: {} · original analysis created {}<br>Bermuda {} · policy {}</p><pre>{}\nScore perspective: {}</pre><p class=no-print><a download=\"analysis-{}.json\" href=\"data:application/json,{}\">Download preserved analysis, including candidates (JSON)</a></p></section>",escape(&run.run_id),timestamp(run.provenance.created_at),escape(&run.provenance.bermuda_version),run.provenance.policy,escape(&run.provenance.engine_record()),escape(&run.provenance.score_perspective),m.game_id,download(&serde_json::to_string_pretty(run)?)).unwrap();
     }
     out.push_str("</div></body></html>");
     Ok(out)

@@ -5,12 +5,14 @@ use std::{
         mpsc::{self, Receiver, Sender, TryRecvError},
     },
     thread::{self, JoinHandle},
+    time::Instant,
 };
 
 use anyhow::{Context, Result, anyhow, bail};
 
 use crate::katago::{
-    AnalysisOutcome, AnalysisRequest, KataGoConfiguration, KataGoControl, KataGoProcess,
+    AnalysisOutcome, AnalysisRequest, EngineMessages, EngineVersion, KataGoConfiguration,
+    KataGoControl, KataGoProcess,
 };
 
 /// Result produced by the background KataGo worker.
@@ -24,6 +26,9 @@ pub enum KataGoWorkerEvent {
         request_id: String,
         message: String,
     },
+    /// The engine's answer to `query_version`, sent before the first
+    /// analysis event that follows it. Engines that never answer send none.
+    Identified(EngineVersion),
 }
 
 #[derive(Default)]
@@ -79,6 +84,7 @@ impl WorkerState {
 /// any older request that has not yet started.
 pub struct KataGoWorker {
     control: KataGoControl,
+    messages: EngineMessages,
     state: Arc<(Mutex<WorkerState>, Condvar)>,
     events: Receiver<KataGoWorkerEvent>,
     next_action_id: AtomicU64,
@@ -87,8 +93,16 @@ pub struct KataGoWorker {
 
 impl KataGoWorker {
     pub fn start(configuration: &KataGoConfiguration) -> Result<Self> {
-        let process = KataGoProcess::start(configuration)?;
+        let mut process = KataGoProcess::start(configuration)?;
+        process.request_identity()?;
+        Self::with_process(process)
+    }
+
+    /// Run analysis on an engine that is already started, such as one
+    /// identified before deciding what to analyse.
+    pub fn with_process(process: KataGoProcess) -> Result<Self> {
         let control = process.control();
+        let messages = process.messages();
 
         let state = Arc::new((Mutex::new(WorkerState::default()), Condvar::new()));
         let thread_state = Arc::clone(&state);
@@ -102,6 +116,7 @@ impl KataGoWorker {
 
         Ok(Self {
             control,
+            messages,
             state,
             events,
             next_action_id: AtomicU64::new(1),
@@ -189,6 +204,11 @@ impl KataGoWorker {
         self.events.try_recv()
     }
 
+    /// The latest line the engine wrote to its standard error.
+    pub fn latest_message(&self) -> Option<String> {
+        self.messages.latest()
+    }
+
     pub fn shutdown(mut self) -> Result<()> {
         let stop_result = self.request_stop();
         let join_result = self.join_thread();
@@ -272,6 +292,74 @@ impl Drop for KataGoWorker {
     }
 }
 
+/// What to show while waiting for an engine: the elapsed time and its latest
+/// standard-error line. Until the engine first answers, this is shown after
+/// two seconds; after that, only when the engine has said something new and
+/// a further answer has taken more than three seconds (a forwarder
+/// reconnecting, say), so that an ordinary long search keeps its progress.
+pub struct EngineWait {
+    started: Instant,
+    answered: bool,
+    /// The engine's latest line when it last answered.
+    answered_with: Option<String>,
+    shown_at: Option<u64>,
+}
+
+impl Default for EngineWait {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl EngineWait {
+    pub fn new() -> Self {
+        Self {
+            started: Instant::now(),
+            answered: false,
+            answered_with: None,
+            shown_at: None,
+        }
+    }
+
+    /// The engine has answered; time the next wait from now. `latest` is
+    /// its latest message (`KataGoWorker::latest_message`,
+    /// `EngineMessages::latest`).
+    pub fn answered(&mut self, latest: Option<String>) {
+        *self = Self {
+            answered: true,
+            answered_with: latest,
+            ..Self::new()
+        };
+    }
+
+    /// The text to show now, if there is a new one, given the engine's latest
+    /// message.
+    pub fn status(&mut self, latest: Option<String>) -> Option<String> {
+        self.status_after(self.started.elapsed().as_secs(), latest)
+    }
+
+    fn status_after(&mut self, seconds: u64, latest: Option<String>) -> Option<String> {
+        let due = if self.answered {
+            seconds >= 3 && latest != self.answered_with
+        } else {
+            seconds >= 2
+        };
+        if !due || self.shown_at == Some(seconds) {
+            return None;
+        }
+        self.shown_at = Some(seconds);
+        let waiting = if self.answered {
+            "Waiting for the engine"
+        } else {
+            "Starting the engine"
+        };
+        Some(match latest {
+            Some(line) => format!("{waiting} ({seconds} s): {line}"),
+            None => format!("{waiting} ({seconds} s)…"),
+        })
+    }
+}
+
 fn run_worker(
     mut process: KataGoProcess,
     shared: Arc<(Mutex<WorkerState>, Condvar)>,
@@ -301,7 +389,17 @@ fn run_worker(
 
         let request_id = request.id.clone();
 
-        let event = match process.analyse_interruptible(&request) {
+        let outcome = process.analyse_interruptible(&request);
+
+        if let Some(version) = process.take_identified()
+            && event_sender
+                .send(KataGoWorkerEvent::Identified(version))
+                .is_err()
+        {
+            break;
+        }
+
+        let event = match outcome {
             Ok(outcome) => KataGoWorkerEvent::Analysis {
                 request_id: request_id.clone(),
                 outcome,
@@ -411,6 +509,180 @@ mod tests {
     }
 
     #[test]
+    fn waits_show_the_engines_latest_line_only_when_useful() {
+        let line = |text: &str| Some(text.to_owned());
+        let mut wait = EngineWait::new();
+        assert_eq!(wait.status_after(1, line("connecting")), None);
+        assert_eq!(
+            wait.status_after(2, None).as_deref(),
+            Some("Starting the engine (2 s)…")
+        );
+        assert_eq!(wait.status_after(2, None), None, "once a second");
+        assert_eq!(
+            wait.status_after(3, line("katago-remote: connecting to cloud GPU…"))
+                .as_deref(),
+            Some("Starting the engine (3 s): katago-remote: connecting to cloud GPU…")
+        );
+
+        // After an answer, a long search with nothing new keeps its progress.
+        let mut wait = EngineWait {
+            answered: true,
+            answered_with: line("katago-remote: ready"),
+            ..EngineWait::new()
+        };
+        assert_eq!(wait.status_after(30, line("katago-remote: ready")), None);
+        assert_eq!(
+            wait.status_after(2, line("katago-remote: renewing the connection…")),
+            None
+        );
+        assert_eq!(
+            wait.status_after(4, line("katago-remote: renewing the connection…"))
+                .as_deref(),
+            Some("Waiting for the engine (4 s): katago-remote: renewing the connection…")
+        );
+    }
+
+    /// A worker for a fake engine that writes `noise` lines of stderr before
+    /// each answer, then `last`, and answers instantly otherwise.
+    #[cfg(unix)]
+    fn chatty_engine(
+        directory: &std::path::Path,
+        noise: usize,
+        last: &str,
+    ) -> Result<KataGoWorker> {
+        let executable = crate::katago::fake_engine::install(
+            directory,
+            "engine",
+            &format!(
+                r#"#!/usr/bin/env python3
+import sys,json
+def chat():
+ for i in range({noise}): sys.stderr.write('progress line %d of a very chatty engine\n' % i)
+ sys.stderr.write({last:?} + '\n'); sys.stderr.flush()
+for line in sys.stdin:
+ r=json.loads(line)
+ chat()
+ if r.get('action')=='query_version':
+  print(json.dumps({{'id':r['id'],'action':'query_version','version':'1.18.1'}}),flush=True)
+  continue
+ if r.get('action'): continue
+ print(json.dumps({{'id':r['id'],'turnNumber':0,'isDuringSearch':False,'rootInfo':{{'currentPlayer':'B','visits':10,'scoreLead':1,'winrate':0.5}},'moveInfos':[{{'move':'pass','visits':10,'scoreLead':1,'winrate':0.5,'pv':['pass']}}]}}),flush=True)
+"#
+            ),
+        );
+        let configuration = KataGoConfiguration::new(&executable, "model", "config", directory);
+        KataGoWorker::start(&configuration)
+    }
+
+    /// Events from `worker` until `count` have arrived, or ten seconds pass.
+    #[cfg(unix)]
+    fn events(worker: &KataGoWorker, count: usize) -> Vec<KataGoWorkerEvent> {
+        use std::time::{Duration, Instant};
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut events = Vec::new();
+        while events.len() < count && Instant::now() < deadline {
+            match worker.try_recv() {
+                Ok(event) => events.push(event),
+                Err(_) => std::thread::sleep(Duration::from_millis(10)),
+            }
+        }
+        events
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn keeps_the_engines_latest_stderr_line() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let long = "x".repeat(300);
+        let worker = chatty_engine(directory.path(), 2, &format!("katago-remote: ready {long}"))?;
+        worker.submit_latest(request("A"))?;
+        assert!(matches!(
+            events(&worker, 2).as_slice(),
+            [
+                KataGoWorkerEvent::Identified(_),
+                KataGoWorkerEvent::Analysis { .. }
+            ]
+        ));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while worker
+            .latest_message()
+            .is_none_or(|line| !line.starts_with("katago-remote: ready"))
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let latest = worker.latest_message().expect("a line was kept");
+        assert!(latest.starts_with("katago-remote: ready xxx"), "{latest}");
+        assert_eq!(latest.chars().count(), 161, "cut to fit a status line");
+        assert!(latest.ends_with('…'));
+        worker.shutdown()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_flood_of_stderr_does_not_block_analysis() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        // About 8 MB before each answer: far more than a pipe holds.
+        let worker = chatty_engine(directory.path(), 200_000, "done")?;
+        worker.submit_latest(request("A"))?;
+        match events(&worker, 2).as_slice() {
+            [
+                KataGoWorkerEvent::Identified(_),
+                KataGoWorkerEvent::Analysis { request_id, .. },
+            ] => assert_eq!(request_id, "A"),
+            other => bail!("unexpected worker events {other:?}"),
+        }
+        worker.shutdown()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reports_the_engine_version_before_the_first_analysis() -> Result<()> {
+        use std::time::{Duration, Instant};
+
+        let directory = tempfile::tempdir()?;
+        let executable = crate::katago::fake_engine::install(
+            directory.path(),
+            "engine",
+            r#"#!/usr/bin/env python3
+import sys,json
+for line in sys.stdin:
+ r=json.loads(line)
+ if r.get('action')=='query_version':
+  print(json.dumps({'id':r['id'],'action':'query_version','version':'1.18.1','git_hash':'abc'}),flush=True)
+  continue
+ if r.get('action'): continue
+ print(json.dumps({'id':r['id'],'turnNumber':0,'isDuringSearch':False,'rootInfo':{'currentPlayer':'B','visits':10,'scoreLead':1,'winrate':0.5},'moveInfos':[{'move':'pass','visits':10,'scoreLead':1,'winrate':0.5,'pv':['pass']}]}),flush=True)
+"#,
+        );
+        let configuration =
+            KataGoConfiguration::new(&executable, "model", "config", directory.path());
+
+        let worker = KataGoWorker::start(&configuration)?;
+        worker.submit_latest(request("A"))?;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut events = Vec::new();
+        while events.len() < 2 && Instant::now() < deadline {
+            match worker.try_recv() {
+                Ok(event) => events.push(event),
+                Err(TryRecvError::Empty) => std::thread::sleep(Duration::from_millis(10)),
+                Err(TryRecvError::Disconnected) => bail!("KataGo worker disconnected"),
+            }
+        }
+        match events.as_slice() {
+            [
+                KataGoWorkerEvent::Identified(version),
+                KataGoWorkerEvent::Analysis { request_id, .. },
+            ] => {
+                assert_eq!(version.version.as_deref(), Some("1.18.1"));
+                assert_eq!(request_id, "A");
+            }
+            other => bail!("unexpected worker events {other:?}"),
+        }
+        worker.shutdown()
+    }
+
+    #[test]
     #[ignore = "requires an explicitly configured local KataGo installation"]
     fn supersedes_running_analysis_with_latest_request_using_real_katago() -> Result<()> {
         use std::{
@@ -508,6 +780,8 @@ mod tests {
                 }) => {
                     bail!("KataGo worker error for {request_id:?}: {message}");
                 }
+
+                Ok(KataGoWorkerEvent::Identified(_)) => {}
 
                 Err(TryRecvError::Empty) => {
                     std::thread::sleep(Duration::from_millis(10));

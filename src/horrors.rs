@@ -160,7 +160,7 @@ mod tests {
                 initial_player:pos.initial_player,moves:pos.moves,rules:"japanese".into(),komi:6.5,max_visits:200 },
             provenance:Provenance {policy:1,bermuda_version:"test".into(),executable:"missing".into(),engine_sha256:"old".into(),
                 network:"missing".into(),network_sha256:"net".into(),config:"missing".into(),config_sha256:"cfg".into(),
-                score_perspective:"Black".into(),created_at:1},
+                score_perspective:"Black".into(),created_at:1,..Default::default()},
             results:vec![],refinements:vec![],
         })?;
         for (turn,score) in [0.0,-5.0,10.0,7.0].into_iter().enumerate() {

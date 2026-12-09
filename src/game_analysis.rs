@@ -4,11 +4,14 @@ use anyhow::{Context, Result, bail};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use crate::{AnalysisRequest, AnalysisResult, AnalysisOutcome, Colour, KataGoConfiguration, KataGoProcess, KataGoWorker, KataGoWorkerEvent};
+use crate::{AnalysisRequest, AnalysisResult, AnalysisOutcome, Colour, EngineVersion, EngineWait, KataGoConfiguration, KataGoEngine, KataGoProcess, KataGoWorker, KataGoWorkerEvent};
+
+/// Called while waiting for an engine, with what it is doing (`EngineWait`).
+pub type Waiting<'a> = &'a mut dyn FnMut(&str);
 
 const POLICY: u32 = 1;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Provenance {
     pub policy: u32,
     pub bermuda_version: String,
@@ -20,6 +23,99 @@ pub struct Provenance {
     pub config_sha256: String,
     pub score_perspective: String,
     pub created_at: u64,
+    /// What the engine reported for `query_version`. Shown for local engines;
+    /// part of a remote engine's identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub katago_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub katago_git_hash: Option<String>,
+    /// Set for a remote engine, whose hash fields above are empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote: Option<RemoteEngine>,
+}
+
+/// A program that runs KataGo elsewhere (`KataGoEngine::Remote`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct RemoteEngine {
+    /// The user's name for the engine.
+    pub name: String,
+    /// The `identity` section of the engine's `query_version` answer, if any,
+    /// kept as reported.
+    pub identity: Option<serde_json::Map<String, serde_json::Value>>,
+}
+
+impl Provenance {
+    /// Record a local engine's reported version, keeping any already recorded.
+    /// Returns whether anything changed. A remote engine's version is part of
+    /// its identity, recorded when the run is prepared, and never changed.
+    pub fn record_version(&mut self, version: &EngineVersion) -> bool {
+        if self.remote.is_some() || self.katago_version.is_some() || version.version.is_none() { return false; }
+        self.katago_version = version.version.clone();
+        self.katago_git_hash = version.git_hash.clone();
+        true
+    }
+
+    /// What makes two runs comparable: (engine, network, configuration).
+    /// For local engines these are the three file hashes, as always. For a
+    /// remote engine they are the KataGo version and the network and analysis
+    /// configuration hashes it reports, or, if it reports none, its version
+    /// and the user's name for it. The program's path and hash, the
+    /// forwarder and any other reported details are recorded, not compared.
+    pub fn identity(&self) -> (String, String, String) {
+        let Some(remote) = &self.remote else {
+            return (self.engine_sha256.clone(), self.network_sha256.clone(), self.config_sha256.clone());
+        };
+        let version = self.katago_version.clone().unwrap_or_default();
+        match &remote.identity {
+            Some(identity) => {
+                let text = |key: &str| identity.get(key).and_then(serde_json::Value::as_str).unwrap_or_default().trim().to_owned();
+                (version, text("network_sha256"), text("analysis_config_sha256"))
+            }
+            None => (version, remote.name.clone(), String::new()),
+        }
+    }
+
+    /// What differs between this remote run's engine and `current`'s, for messages.
+    pub fn engine_change(&self, current: &Provenance) -> String {
+        let shown = |version: &Option<String>| version.clone().unwrap_or_else(|| "not reported".into());
+        let network = |p: &Provenance| match &p.remote {
+            Some(RemoteEngine { identity: Some(_), .. }) => p.network.clone(),
+            Some(RemoteEngine { name, identity: None }) => format!("not reported, engine \"{name}\""),
+            None => p.network.clone(),
+        };
+        let short = |hash: &str| hash.chars().take(12).collect::<String>();
+        let (_, old_network, old_config) = self.identity();
+        let (_, new_network, new_config) = current.identity();
+        let mut changes = Vec::new();
+        if self.katago_version != current.katago_version {
+            changes.push(format!("KataGo {} → {}", shown(&self.katago_version), shown(&current.katago_version)));
+        }
+        if old_network != new_network {
+            let (old, new) = (network(self), network(current));
+            changes.push(if old == new { format!("network {old}: SHA-256 {}… → {}…", short(&old_network), short(&new_network)) }
+                else { format!("network {old} → {new}") });
+        }
+        if old_config != new_config { changes.push("analysis configuration".into()); }
+        if changes.is_empty() { "engine identity".into() } else { changes.join("; ") }
+    }
+
+    /// The engine lines of a printable analysis record.
+    pub fn engine_record(&self) -> String {
+        let version = self.katago_version.as_deref().map(|v| format!("KataGo version: {v}\n")).unwrap_or_default();
+        match &self.remote {
+            None => format!("{version}Engine SHA-256: {}\nNetwork SHA-256: {}\nConfiguration SHA-256: {}",
+                self.engine_sha256, self.network_sha256, self.config_sha256),
+            Some(remote) => {
+                let (_, network_sha256, config_sha256) = self.identity();
+                let reported = |text: String| if text.is_empty() { "not reported".to_owned() } else { text };
+                match &remote.identity {
+                    Some(_) => format!("{version}Remote engine: {}\nNetwork: {} (reported by the engine)\nNetwork SHA-256: {}\nConfiguration SHA-256: {}",
+                        remote.name, self.network, network_sha256, reported(config_sha256)),
+                    None => format!("{version}Remote engine: {}\nNetwork: not reported by the engine; recorded under the engine's name", remote.name),
+                }
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -80,34 +176,121 @@ fn file_digest(path: &Path, stop: &AtomicBool) -> Result<String> {
     Ok(hash.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
+/// Identify a whole-game run. A remote engine is started to ask for its
+/// identity, then closed: use `identify_run` to keep it for the analysis.
 pub fn prepare(request: AnalysisRequest, title: String, config: &KataGoConfiguration, stop: &AtomicBool) -> Result<GameAnalysis> {
+    Ok(identify_run(request, title, config, stop, None, &mut |_| {})?.0)
+}
+
+/// Identify a run for one position; see `prepare`.
+pub fn prepare_position(request: AnalysisRequest, title: String, config: &KataGoConfiguration,
+    stop: &AtomicBool, turn: u32) -> Result<GameAnalysis> {
+    Ok(identify_run(request, title, config, stop, Some(turn), &mut |_| {})?.0)
+}
+
+/// Identify the run for a request and engine. A local engine is identified by
+/// its files, without starting it. A remote engine is known only by what it
+/// reports, so it is started and asked, and returned for the analysis to use;
+/// `waiting` hears what it is doing meanwhile.
+pub fn identify_run(request: AnalysisRequest, title: String, config: &KataGoConfiguration,
+    stop: &AtomicBool, focus_turn: Option<u32>, waiting: Waiting) -> Result<(GameAnalysis, Option<StartedEngine>)> {
     if request.max_visits == 0 || !request.komi.is_finite() { bail!("Invalid analysis settings"); }
-    let provenance = Provenance {
-        policy: POLICY, bermuda_version: env!("CARGO_PKG_VERSION").into(),
-        executable: config.executable.display().to_string(), engine_sha256: file_digest(&config.executable, stop)?,
-        network: config.model.display().to_string(), network_sha256: file_digest(&config.model, stop)?,
-        config: config.config.display().to_string(), config_sha256: file_digest(&config.config, stop)?,
-        score_perspective: "Black; reportAnalysisWinratesAs=BLACK".into(),
-        created_at: SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs(),
+    if focus_turn.is_some_and(|turn| turn as usize > request.moves.len()) { bail!("Invalid analysis position"); }
+    let (provenance, engine) = match &config.engine {
+        KataGoEngine::Local { model, config: analysis_config } => (Provenance {
+            policy: POLICY, bermuda_version: env!("CARGO_PKG_VERSION").into(),
+            executable: config.executable.display().to_string(), engine_sha256: file_digest(&config.executable, stop)?,
+            network: model.display().to_string(), network_sha256: file_digest(model, stop)?,
+            config: analysis_config.display().to_string(), config_sha256: file_digest(analysis_config, stop)?,
+            score_perspective: "Black; reportAnalysisWinratesAs=BLACK".into(),
+            created_at: SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs(),
+            ..Default::default()
+        }, None),
+        KataGoEngine::Remote { name } => {
+            if name.trim().is_empty() { bail!("Give the remote engine a name"); }
+            let engine = StartedEngine::start(config, stop, waiting)?;
+            let identity = engine.version.identity.clone();
+            let network = identity.as_ref().and_then(|i| i.get("network")).and_then(serde_json::Value::as_str)
+                .unwrap_or(name).to_owned();
+            (Provenance {
+                policy: POLICY, bermuda_version: env!("CARGO_PKG_VERSION").into(),
+                executable: config.executable.display().to_string(), network,
+                score_perspective: "Black; reportAnalysisWinratesAs=BLACK".into(),
+                created_at: SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs(),
+                katago_version: engine.version.version.clone(), katago_git_hash: engine.version.git_hash.clone(),
+                remote: Some(RemoteEngine { name: name.clone(), identity }),
+                ..Default::default()
+            }, Some(engine))
+        }
     };
-    prepare_with_provenance(request, title, provenance)
+    let mut run = prepare_with_provenance(request, title, provenance)?;
+    if let Some(turn) = focus_turn {
+        // Keep focused runs distinct from whole-game checkpoints, including turn 0.
+        run.run_id = digest(&serde_json::to_vec(&("position", &run.run_id, turn))?);
+        run.focus_turn = Some(turn);
+    }
+    Ok((run, engine))
 }
 
 pub(crate) fn prepare_with_provenance(mut request: AnalysisRequest, title: String, provenance: Provenance) -> Result<GameAnalysis> {
     if request.max_visits == 0 || !request.komi.is_finite() { bail!("Invalid analysis settings"); }
     request.id.clear();
-    let key = serde_json::to_vec(&(&request, POLICY, &provenance.engine_sha256, &provenance.network_sha256, &provenance.config_sha256))?;
+    let (engine, network, config) = provenance.identity();
+    let key = match provenance.remote {
+        None => serde_json::to_vec(&(&request, POLICY, &engine, &network, &config))?,
+        // The engine kind keeps remote identities apart from local file hashes.
+        Some(_) => serde_json::to_vec(&(&request, POLICY, "remote", &engine, &network, &config))?,
+    };
     Ok(GameAnalysis { run_id: digest(&key), title, request, provenance, results: Vec::new(), refinements: Vec::new(), focus_turn: None })
 }
 
-pub fn prepare_position(request: AnalysisRequest, title: String, config: &KataGoConfiguration,
-    stop: &AtomicBool, turn: u32) -> Result<GameAnalysis> {
-    if turn as usize > request.moves.len() { bail!("Invalid analysis position"); }
-    let mut run = prepare(request, title, config, stop)?;
-    // Keep focused runs distinct from whole-game checkpoints, including turn 0.
-    run.run_id = digest(&serde_json::to_vec(&("position", &run.run_id, turn))?);
-    run.focus_turn = Some(turn);
-    Ok(run)
+/// How long a remote engine may take to answer `query_version` (a cold start).
+const IDENTIFY_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// An engine already started for a configuration, with what it reported for
+/// `query_version`. Dropping it stops the engine.
+pub struct StartedEngine {
+    process: KataGoProcess,
+    pub version: EngineVersion,
+}
+
+impl StartedEngine {
+    /// Start the engine and wait for its answer to `query_version`.
+    pub fn start(config: &KataGoConfiguration, stop: &AtomicBool, waiting: Waiting) -> Result<Self> {
+        Self::start_with_timeout(config, stop, IDENTIFY_TIMEOUT, waiting)
+    }
+
+    /// Pausing or giving up stops the engine at once (`KataGoProcess`'s Drop).
+    pub(crate) fn start_with_timeout(config: &KataGoConfiguration, stop: &AtomicBool, timeout: Duration,
+        waiting: Waiting) -> Result<Self> {
+        let mut process = KataGoProcess::start(config)?;
+        process.request_identity()?;
+        let started = Instant::now();
+        let mut wait = EngineWait::new();
+        loop {
+            if let Some(status) = wait.status(process.messages().latest()) { waiting(&status); }
+            if stop.load(Ordering::Relaxed) {
+                bail!("Analysis paused while identifying the engine; start again to resume");
+            }
+            if started.elapsed() > timeout {
+                bail!("The engine did not answer KataGo's version query within {} seconds", timeout.as_secs());
+            }
+            if let Some(version) = process.poll_identity(Duration::from_millis(50)).context("Identifying the engine")? {
+                return Ok(Self { process, version });
+            }
+        }
+    }
+}
+
+/// The engine to resume or deepen a saved run with. A local run uses the
+/// files it was made with, as before. A remote run uses the current remote
+/// engine wherever its program now is, as only its reported identity counts;
+/// `None` if the current engine isn't remote.
+pub fn configuration_for_run(provenance: &Provenance, current: Option<&KataGoConfiguration>, working: &Path) -> Option<KataGoConfiguration> {
+    match &provenance.remote {
+        None => Some(KataGoConfiguration::new(&provenance.executable, &provenance.network, &provenance.config, working)),
+        Some(_) => current.filter(|config| config.remote_name().is_some()).cloned(),
+    }
 }
 
 pub struct AnalysisStore { db: Connection }
@@ -145,6 +328,17 @@ impl AnalysisStore {
         let rows = query.query_map([&run.run_id], |r| r.get::<_, String>(0))?;
         for row in rows { run.refinements.push(serde_json::from_str(&row?)?); }
         Ok(run)
+    }
+    /// Record the engine's reported version in a saved run's header. Only the
+    /// version is filled in; the run's identity and results are unchanged.
+    pub fn record_version(&self, run: &mut GameAnalysis, version: &crate::EngineVersion) -> Result<()> {
+        if !run.provenance.record_version(version) { return Ok(()); }
+        let header: String = self.db.query_row("SELECT header FROM analysis_runs WHERE id=?1", [&run.run_id], |r| r.get(0))?;
+        let mut saved: GameAnalysis = serde_json::from_str(&header)?;
+        if saved.provenance.record_version(version) {
+            self.db.execute("UPDATE analysis_runs SET header=?2 WHERE id=?1", params![run.run_id, serde_json::to_string(&saved)?])?;
+        }
+        Ok(())
     }
     pub fn load(&self, run_id: &str) -> Result<GameAnalysis> {
         let header: String = self.db.query_row("SELECT header FROM analysis_runs WHERE id=?1", [run_id], |r| r.get(0))?;
@@ -307,21 +501,37 @@ fn candidate_from_reply(turn: u32, vertex: crate::katago::AnalysisVertex, result
 
 pub fn analyse_candidate(run_id: &str, turn: u32, vertex: crate::katago::AnalysisVertex,
     visits: u64, config: &KataGoConfiguration, store: &AnalysisStore, stop: &AtomicBool) -> Result<GameAnalysis> {
+    analyse_candidate_with(run_id, turn, vertex, visits, config, store, stop, &mut |_| {})
+}
+
+/// `analyse_candidate`, telling `waiting` what the engine is doing while it starts.
+#[allow(clippy::too_many_arguments)]
+pub fn analyse_candidate_with(run_id: &str, turn: u32, vertex: crate::katago::AnalysisVertex, visits: u64,
+    config: &KataGoConfiguration, store: &AnalysisStore, stop: &AtomicBool, waiting: Waiting) -> Result<GameAnalysis> {
     let mut run = store.load(run_id)?;
     let request = candidate_request(&run, turn, vertex, visits)?;
-    // Refuse to silently mix results from changed engine/network/config files.
-    let identified = match run.focus_turn {
-        Some(turn) => prepare_position(run.request.clone(), run.title.clone(), config, stop, turn)?,
-        None => prepare(run.request.clone(), run.title.clone(), config, stop)?,
-    };
+    // Refuse to silently mix results from a changed engine, network or configuration.
+    let (mut identified, engine) = identify_run(run.request.clone(), run.title.clone(), config, stop, run.focus_turn, waiting)?;
     if identified.run_id != run.run_id {
+        if run.provenance.remote.is_some() && identified.provenance.remote.is_some() {
+            bail!("The remote engine has changed since this analysis ({}). Reanalyse the game before deepening a candidate.",
+                run.provenance.engine_change(&identified.provenance));
+        }
         bail!("Engine, network or configuration changed. Reanalyse the game before deepening a candidate.");
     }
     if stop.load(Ordering::Relaxed) { bail!("Candidate analysis stopped; previous results retained"); }
-    let worker = KataGoWorker::start(config)?;
+    let mut wait = EngineWait::new();
+    let worker = match engine {
+        Some(engine) => {
+            wait.answered(engine.process.messages().latest());
+            KataGoWorker::with_process(engine.process)?
+        }
+        None => KataGoWorker::start(config)?,
+    };
     worker.submit_latest(request.clone())?;
     let started = Instant::now();
     let result = loop {
+        if let Some(status) = wait.status(worker.latest_message()) { waiting(&status); }
         if stop.load(Ordering::Relaxed) {
             worker.cancel_all()?;
             bail!("Candidate analysis stopped; previous results retained");
@@ -335,6 +545,7 @@ pub fn analyse_candidate(run_id: &str, turn: u32, vertex: crate::katago::Analysi
                     AnalysisOutcome::Terminated => bail!("Candidate analysis stopped; previous results retained"),
                 }
             }
+            Ok(KataGoWorkerEvent::Identified(version)) => { identified.provenance.record_version(&version); }
             Ok(KataGoWorkerEvent::Error { message, .. }) => bail!("{message}"),
             Err(TryRecvError::Disconnected) => bail!("KataGo worker disconnected"),
             Err(TryRecvError::Empty) => thread::sleep(Duration::from_millis(50)),
@@ -363,15 +574,51 @@ fn validate_result(request: &AnalysisRequest, turn: usize, result: &AnalysisResu
 /// Callback runs on the background thread; false means the owning UI has gone.
 /// Completed positions are committed before progress is reported. Resume uses
 /// exactly matching game history, settings, and file-content identities.
-pub fn analyse_game(mut run: GameAnalysis, config: &KataGoConfiguration, store: &AnalysisStore,
-    stop: &AtomicBool, mut progress: impl FnMut(&GameAnalysis, &str) -> bool) -> Result<GameAnalysis> {
+pub fn analyse_game(run: GameAnalysis, config: &KataGoConfiguration, store: &AnalysisStore,
+    stop: &AtomicBool, progress: impl FnMut(&GameAnalysis, &str) -> bool) -> Result<GameAnalysis> {
+    analyse_game_with(run, None, config, store, stop, progress, &mut |_| {})
+}
+
+/// `analyse_game`, using `engine` if it is already started for `config`, as
+/// `identify_run` returns a remote engine. Without one, a remote engine is
+/// started and identified again, and refused if it no longer matches the run
+/// (for example after `prepare` and a change of network). The engine is closed when done,
+/// and at once if the run is already complete. `waiting` hears what the
+/// engine is doing while Bermuda waits for it.
+pub fn analyse_game_with(mut run: GameAnalysis, engine: Option<StartedEngine>, config: &KataGoConfiguration,
+    store: &AnalysisStore, stop: &AtomicBool, mut progress: impl FnMut(&GameAnalysis, &str) -> bool,
+    waiting: Waiting) -> Result<GameAnalysis> {
     run = store.restore(run)?;
     let mut pending = store.completed_ahead(&run)?;
     if !pending.is_empty() { store.checkpoint_reply(&mut run, &mut pending, None)?; }
     if !progress(&run, "Saved results loaded") || run.complete() || stop.load(Ordering::Relaxed) { return Ok(run); }
     // A separate process keeps interactive submit_latest/cancellation unchanged.
     // Engine thread and neural batch settings are still supplied by its config.
-    let mut engine = KataGoProcess::start(config)?;
+    let mut wait = EngineWait::new();
+    let mut engine = match engine {
+        Some(engine) => {
+            store.record_version(&mut run, &engine.version)?;
+            wait.answered(engine.process.messages().latest());
+            engine.process
+        }
+        // A remote engine (or a remote run) is checked afresh, as a deeper
+        // candidate is: its results must not be saved under another identity.
+        None if run.provenance.remote.is_some() || matches!(config.engine, KataGoEngine::Remote { .. }) => {
+            let (identified, engine) = identify_run(run.request.clone(), run.title.clone(), config, stop, run.focus_turn, waiting)?;
+            if identified.run_id != run.run_id {
+                if run.provenance.remote.is_some() && identified.provenance.remote.is_some() {
+                    bail!("The remote engine has changed since this analysis was identified ({}); saved positions are kept.",
+                        run.provenance.engine_change(&identified.provenance));
+                }
+                bail!("Engine, network or configuration changed since this analysis was identified; saved positions are kept.");
+            }
+            let engine = engine.context("A remote engine was not started")?;
+            store.record_version(&mut run, &engine.version)?;
+            wait.answered(engine.process.messages().latest());
+            engine.process
+        }
+        None => { let mut process = KataGoProcess::start(config)?; process.request_identity()?; process }
+    };
     let limit = if run.focus_turn.is_some() { 1 } else { 2 };
     let end = run.focus_turn.map(|t| t as usize + 1).unwrap_or(run.total());
     let mut next = run.next_turn();
@@ -380,6 +627,7 @@ pub fn analyse_game(mut run: GameAnalysis, config: &KataGoConfiguration, store: 
     let mut stopping_since = None;
     let mut notify_progress = true;
     loop {
+        if stopping_since.is_none() && let Some(status) = wait.status(engine.messages().latest()) { waiting(&status); }
         if (stop.load(Ordering::Relaxed) || !notify_progress) && stopping_since.is_none() {
             stopping_since = Some(Instant::now());
             for (turn, (request, _)) in &active {
@@ -410,6 +658,7 @@ pub fn analyse_game(mut run: GameAnalysis, config: &KataGoConfiguration, store: 
         }
         let requests: Vec<_> = active.values().map(|(request, _)| request).collect();
         let response = engine.wait_for_any_analysis(&requests, &mut warnings, Duration::from_millis(50));
+        if let Some(version) = engine.take_identified() { store.record_version(&mut run, &version)?; }
         let response = match response {
             Ok(response) => response,
             // Pausing an engine that exits instead of acknowledging cancellation
@@ -426,6 +675,7 @@ pub fn analyse_game(mut run: GameAnalysis, config: &KataGoConfiguration, store: 
                 validate_result(&run.request, turn, &result)?;
                 // KataGo can return a partial final reply after terminate.
                 if stopping_since.is_some() && result.visits < run.request.max_visits { continue; }
+                wait.answered(engine.messages().latest());
                 store.checkpoint_reply(&mut run, &mut pending, Some(result))?;
                 if notify_progress { notify_progress = progress(&run, "Analysing"); }
             }
@@ -438,7 +688,7 @@ pub fn analyse_game(mut run: GameAnalysis, config: &KataGoConfiguration, store: 
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::katago::{AnalysisMove, AnalysisVertex};
     fn fixture(dir: &Path) -> (KataGoConfiguration, AnalysisRequest) {
@@ -502,8 +752,8 @@ mod tests {
             current_player: Colour::Black,
         };
         std::fs::remove_file(&config.executable)?;
-        std::fs::remove_file(&config.model)?;
-        std::fs::remove_file(&config.config)?;
+        std::fs::remove_file(temp.path().join("network"))?;
+        std::fs::remove_file(temp.path().join("config"))?;
         assert_eq!(store.latest_for_position(&position, None)?.unwrap().run_id, newer.run_id);
         assert_eq!(store.latest_whole_game_ids(&[position.clone()])?, vec![Some(newer.run_id.clone())]);
         assert_eq!(store.latest_for_position(&position, Some(1))?.unwrap().run_id, focused.run_id);
@@ -574,7 +824,7 @@ for line in sys.stdin:
         stop.store(true, Ordering::Relaxed);
         assert!(analyse_candidate(&run.run_id, 1, AnalysisVertex::Pass, 2000, &config, &store, &stop).is_err());
         stop.store(false, Ordering::Relaxed);
-        std::fs::write(&config.model, "changed network")?;
+        std::fs::write(temp.path().join("network"), "changed network")?;
         assert!(analyse_candidate(&run.run_id, 1, AnalysisVertex::Pass, 2000, &config, &store, &stop).is_err());
         assert_eq!(store.load(&run.run_id)?.refinements[0].candidate, refined.refinements[0].candidate);
         Ok(())
@@ -598,7 +848,7 @@ for line in sys.stdin:
         assert_ne!(prepare(changed, "Game".into(), &config, &stop)?.run_id, run.run_id);
         let mut changed = request.clone(); changed.max_visits = 20;
         assert_ne!(prepare(changed, "Game".into(), &config, &stop)?.run_id, run.run_id);
-        std::fs::write(&config.model, "new network")?;
+        std::fs::write(temp.path().join("network"), "new network")?;
         let different = prepare(request, "Game".into(), &config, &stop)?;
         assert_ne!(different.run_id, run.run_id); assert!(store.restore(different)?.results.is_empty());
         Ok(())
@@ -907,5 +1157,307 @@ for line in sys.stdin:
         assert!(paused.results.is_empty());
         assert!(std::fs::read_to_string(events)?.contains("request 1"));
         Ok(())
+    }
+    #[test]
+    fn local_run_identity_is_pinned() -> Result<()> {
+        // Saved analysis is found by this id: it must never change for local engines.
+        let temp = tempfile::tempdir()?; let (config, request) = fixture(temp.path());
+        let stop = AtomicBool::new(false);
+        let run = prepare(request.clone(), "Game".into(), &config, &stop)?;
+        assert_eq!(run.run_id, "f9d30559cf70dc751a356e511801a97fd88fc4930b51716efd957e2a611a6e6a");
+        assert_eq!(prepare_position(request, "Game".into(), &config, &stop, 1)?.run_id, "0d7eb00cd20ad2f818aa315606a8febc41ff9e24ec8ab863a2284bcd732abdc8");
+        Ok(())
+    }
+    #[test]
+    fn provenance_saved_before_versions_were_recorded_still_loads() -> Result<()> {
+        let saved: Provenance = serde_json::from_str(r#"{"policy":1,"bermuda_version":"0.8.4",
+            "executable":"/usr/bin/katago","engine_sha256":"e","network":"/n.bin.gz","network_sha256":"n",
+            "config":"/a.cfg","config_sha256":"c","score_perspective":"Black; reportAnalysisWinratesAs=BLACK",
+            "created_at":1796324911}"#)?;
+        assert_eq!(saved.engine_sha256, "e");
+        assert!(saved.katago_version.is_none() && saved.katago_git_hash.is_none());
+        // Runs without a version are saved as before.
+        assert!(!serde_json::to_string(&saved)?.contains("katago_version"));
+        Ok(())
+    }
+    #[cfg(unix)]
+    #[test]
+    fn records_the_reported_version_without_changing_the_run() -> Result<()> {
+        let temp = tempfile::tempdir()?; let (_, request) = fixture(temp.path());
+        let executable = crate::katago::fake_engine::install(temp.path(), "fake", r#"#!/usr/bin/env python3
+import sys,json
+for line in sys.stdin:
+ r=json.loads(line)
+ if r.get('action')=='query_version':
+  print(json.dumps({'id':r['id'],'action':'query_version','version':'1.18.1','git_hash':'abc'}),flush=True)
+  continue
+ if r.get('action'): continue
+ turn=len(r['moves'])
+ print(json.dumps({'id':r['id'],'turnNumber':turn,'isDuringSearch':False,'rootInfo':{'currentPlayer':'B' if turn%2==0 else 'W','visits':10,'scoreLead':1,'winrate':0.5},'moveInfos':[{'move':'pass','visits':10,'scoreLead':1,'winrate':0.5,'pv':['pass']}]}),flush=True)
+"#);
+        let config = KataGoConfiguration::new(executable, temp.path().join("network"), temp.path().join("config"), temp.path());
+        let stop = AtomicBool::new(false);
+        let run = prepare(request, "Game".into(), &config, &stop)?;
+        let store = AnalysisStore::open(&temp.path().join("analysis.sqlite3"))?;
+        let complete = analyse_game(run.clone(), &config, &store, &stop, |_, _| true)?;
+        assert!(complete.complete());
+        assert_eq!(complete.run_id, run.run_id);
+        assert_eq!(complete.provenance.katago_version.as_deref(), Some("1.18.1"));
+        let saved = store.load(&run.run_id)?;
+        assert_eq!(saved.provenance.katago_version.as_deref(), Some("1.18.1"));
+        assert_eq!(saved.provenance.katago_git_hash.as_deref(), Some("abc"));
+        assert_eq!(saved.provenance.engine_sha256, run.provenance.engine_sha256);
+        assert_eq!(saved.results.len(), 3);
+        // Deeper candidates record the version too.
+        let refined = analyse_candidate(&run.run_id, 1, AnalysisVertex::Pass, 100, &config, &store, &stop)?;
+        assert_eq!(refined.refinements[0].provenance.katago_version.as_deref(), Some("1.18.1"));
+        Ok(())
+    }
+
+    /// A fake remote engine at `dir/program`. It answers `query_version` with
+    /// `dir/answer.json` (`null`: no answer), notes each start and close in
+    /// `starts.txt` (with its process id), and each analysed position in
+    /// `requests.txt`.
+    #[cfg(unix)]
+    pub(crate) fn remote_fixture(dir: &Path, program: &str, name: &str, answer: serde_json::Value) -> KataGoConfiguration {
+        let executable = crate::katago::fake_engine::install(dir, program, r#"#!/usr/bin/env python3
+import sys,json
+import os
+open('starts.txt','a').write('start %d\n' % os.getpid())
+for line in sys.stdin:
+ r=json.loads(line)
+ if r.get('action')=='query_version':
+  a=json.load(open('answer.json'))
+  if a is not None: print(json.dumps(dict(a,id=r['id'],action='query_version')),flush=True)
+  continue
+ if r.get('action'): continue
+ turn=len(r['moves'])
+ with open('requests.txt','a') as f: f.write(str(turn)+'\n')
+ print(json.dumps({'id':r['id'],'turnNumber':turn,'isDuringSearch':False,'rootInfo':{'currentPlayer':'B' if turn%2==0 else 'W','visits':r['maxVisits'],'scoreLead':1,'winrate':0.5},'moveInfos':[{'move':'pass','visits':r['maxVisits'],'scoreLead':1,'winrate':0.5,'pv':['pass']}]}),flush=True)
+"#);
+        set_answer(dir, answer);
+        KataGoConfiguration::remote(executable, name, dir)
+    }
+    #[cfg(unix)]
+    pub(crate) fn set_answer(dir: &Path, answer: serde_json::Value) {
+        std::fs::write(dir.join("answer.json"), answer.to_string()).unwrap();
+    }
+    #[cfg(unix)]
+    pub(crate) fn reported(version: &str, network_sha256: &str, config_sha256: &str, forwarder: &str, revision: &str) -> serde_json::Value {
+        serde_json::json!({"version": version, "git_hash": "abc", "identity": {"network": "kata1-b18",
+            "network_sha256": network_sha256, "analysis_config_sha256": config_sha256,
+            "forwarder": forwarder, "server_revision": revision}})
+    }
+    /// How many engines the fake has started, once all of them have exited
+    /// (closed, or stopped by Bermuda).
+    #[cfg(unix)]
+    fn engines_started(dir: &Path) -> usize {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let text = std::fs::read_to_string(dir.join("starts.txt")).unwrap_or_default();
+        let pids: Vec<&str> = text.lines().filter_map(|line| line.strip_prefix("start ")).collect();
+        // Bermuda waits for the engines it stops, so a stopped one is gone.
+        let running = || pids.iter().any(|pid| std::process::Command::new("kill").args(["-0", pid])
+            .stderr(std::process::Stdio::null()).status().is_ok_and(|status| status.success()));
+        while running() {
+            assert!(Instant::now() < deadline, "an engine is still running: {text}");
+            thread::sleep(Duration::from_millis(20));
+        }
+        pids.len()
+    }
+    #[cfg(unix)]
+    #[test]
+    fn remote_identity_uses_what_the_engine_reports() -> Result<()> {
+        let temp = tempfile::tempdir()?; let (_, request) = fixture(temp.path());
+        let stop = AtomicBool::new(false);
+        let id = |program: &str, name: &str, answer: serde_json::Value| -> Result<GameAnalysis> {
+            let config = remote_fixture(temp.path(), program, name, answer);
+            prepare(request.clone(), "Game".into(), &config, &stop)
+        };
+        let base = id("forwarder", "cloud", reported("1.18.1", "net", "cfg", "forwarder 0.1", "r1"))?;
+        assert!(base.provenance.engine_sha256.is_empty() && base.provenance.network_sha256.is_empty());
+        assert_eq!(base.provenance.network, "kata1-b18");
+        assert_eq!(base.provenance.katago_version.as_deref(), Some("1.18.1"));
+        assert_eq!(base.provenance.identity(), ("1.18.1".into(), "net".into(), "cfg".into()));
+        // The program's path, the forwarder, the server and the name are not the engine.
+        for (program, name, answer) in [
+            ("moved/forwarder", "cloud", reported("1.18.1", "net", "cfg", "forwarder 0.1", "r1")),
+            ("forwarder", "cloud", reported("1.18.1", "net", "cfg", "forwarder 0.2", "r1")),
+            ("forwarder", "cloud", reported("1.18.1", "net", "cfg", "forwarder 0.1", "r2")),
+            ("forwarder", "GPU box", reported("1.18.1", "net", "cfg", "forwarder 0.1", "r1")),
+        ] {
+            std::fs::create_dir_all(temp.path().join("moved"))?;
+            assert_eq!(id(program, name, answer)?.run_id, base.run_id, "{program} {name}");
+        }
+        // KataGo's version, the network and the analysis configuration are.
+        for answer in [reported("1.18.2", "net", "cfg", "forwarder 0.1", "r1"),
+            reported("1.18.1", "other", "cfg", "forwarder 0.1", "r1"),
+            reported("1.18.1", "net", "other", "forwarder 0.1", "r1")] {
+            assert_ne!(id("forwarder", "cloud", answer)?.run_id, base.run_id);
+        }
+        // A local engine with the same values cannot share the run.
+        let mut local = base.provenance.clone(); local.remote = None;
+        (local.engine_sha256, local.network_sha256, local.config_sha256) = base.provenance.identity();
+        assert_ne!(prepare_with_provenance(request.clone(), "Game".into(), local)?.run_id, base.run_id);
+        Ok(())
+    }
+    #[cfg(unix)]
+    #[test]
+    fn remote_identity_without_details_uses_the_engines_name() -> Result<()> {
+        let temp = tempfile::tempdir()?; let (_, request) = fixture(temp.path());
+        let stop = AtomicBool::new(false);
+        let plain = |version: &str| serde_json::json!({"version": version});
+        let id = |program: &str, name: &str, answer: serde_json::Value| -> Result<GameAnalysis> {
+            prepare(request.clone(), "Game".into(), &remote_fixture(temp.path(), program, name, answer), &stop)
+        };
+        let base = id("wrapper", "b18 on the desktop", plain("1.18.1"))?;
+        assert_eq!(base.provenance.network, "b18 on the desktop");
+        assert_eq!(base.provenance.identity(), ("1.18.1".into(), "b18 on the desktop".into(), String::new()));
+        assert_eq!(id("wrapper-v2", "b18 on the desktop", plain("1.18.1"))?.run_id, base.run_id);
+        assert_ne!(id("wrapper", "b28 on the desktop", plain("1.18.1"))?.run_id, base.run_id);
+        assert_ne!(id("wrapper", "b18 on the desktop", plain("1.18.2"))?.run_id, base.run_id);
+        // An incomplete identity section is no identity: the name stands in.
+        let incomplete = serde_json::json!({"version": "1.18.1", "identity": {"network": "kata1-b18"}});
+        assert_eq!(id("wrapper", "b18 on the desktop", incomplete)?.run_id, base.run_id);
+        // An engine too old for the query is still told apart by its name.
+        let old = id("wrapper", "old", serde_json::json!({"error": "Unknown action"}))?;
+        assert_eq!(old.provenance.identity(), (String::new(), "old".into(), String::new()));
+        assert!(prepare(request, "Game".into(), &remote_fixture(temp.path(), "wrapper", " ", plain("1.18.1")), &stop).is_err());
+        Ok(())
+    }
+    #[cfg(unix)]
+    #[test]
+    fn remote_engine_that_never_answers_or_is_paused_is_closed() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let config = remote_fixture(temp.path(), "silent", "cloud", serde_json::Value::Null);
+        let error = StartedEngine::start_with_timeout(&config, &AtomicBool::new(false), Duration::from_secs(1), &mut |_| {}).err().unwrap();
+        assert!(error.to_string().contains("did not answer KataGo's version query"), "{error}");
+        let error = StartedEngine::start(&config, &AtomicBool::new(true), &mut |_| {}).err().unwrap();
+        assert!(error.to_string().contains("paused while identifying"), "{error}");
+        // Both engines are stopped; one paused at once may not have started its script.
+        assert!((1..=2).contains(&engines_started(temp.path())));
+        Ok(())
+    }
+    #[cfg(unix)]
+    #[test]
+    fn remote_run_starts_once_resumes_and_closes_at_once_when_complete() -> Result<()> {
+        let temp = tempfile::tempdir()?; let (_, request) = fixture(temp.path());
+        let config = remote_fixture(temp.path(), "forwarder", "cloud", reported("1.18.1", "net", "cfg", "f", "r1"));
+        let stop = AtomicBool::new(false);
+        let store = AnalysisStore::open(&temp.path().join("analysis.sqlite3"))?;
+        let analyse = |stop_after: Option<usize>| -> Result<GameAnalysis> {
+            let (run, engine) = identify_run(request.clone(), "Game".into(), &config, &stop, None, &mut |_| {})?;
+            assert!(engine.is_some());
+            analyse_game_with(run, engine, &config, &store, &stop, |r, _| {
+                if Some(r.results.len()) == stop_after { stop.store(true, Ordering::Relaxed); } true }, &mut |_| {})
+        };
+        let partial = analyse(Some(1))?;
+        // A second full reply may already have arrived when Pause is observed.
+        assert!((1..=2).contains(&partial.results.len()));
+        assert_eq!(engines_started(temp.path()), 1);
+        stop.store(false, Ordering::Relaxed);
+        // Moving the program and a new server revision don't lose the saved positions.
+        let config = remote_fixture(temp.path(), "forwarder-2", "cloud", reported("1.18.1", "net", "cfg", "f", "r2"));
+        let (run, engine) = identify_run(request.clone(), "Game".into(), &config, &stop, None, &mut |_| {})?;
+        let complete = analyse_game_with(run, engine, &config, &store, &stop, |_, _| true, &mut |_| {})?;
+        assert!(complete.complete() && complete.run_id == partial.run_id);
+        assert_eq!(std::fs::read_to_string(temp.path().join("requests.txt"))?, "0\n1\n2\n");
+        assert_eq!(engines_started(temp.path()), 2);
+        // Complete: the engine is started to identify the run, then closed unused.
+        let (run, engine) = identify_run(request.clone(), "Game".into(), &config, &stop, None, &mut |_| {})?;
+        assert!(analyse_game_with(run, engine, &config, &store, &stop, |_, _| true, &mut |_| {})?.complete());
+        assert_eq!(engines_started(temp.path()), 3);
+        assert_eq!(std::fs::read_to_string(temp.path().join("requests.txt"))?, "0\n1\n2\n");
+        // A changed network starts a new run; the earlier one is kept.
+        set_answer(temp.path(), reported("1.18.1", "other", "cfg", "f", "r2"));
+        let (run, engine) = identify_run(request.clone(), "Game".into(), &config, &stop, None, &mut |_| {})?;
+        assert_ne!(run.run_id, partial.run_id);
+        assert!(analyse_game_with(run, engine, &config, &store, &stop, |_, _| true, &mut |_| {})?.complete());
+        assert!(store.load(&partial.run_id)?.complete());
+        Ok(())
+    }
+    #[cfg(unix)]
+    #[test]
+    fn analyse_game_rechecks_a_remote_engine_started_afresh() -> Result<()> {
+        let temp = tempfile::tempdir()?; let (local, request) = fixture(temp.path());
+        let config = remote_fixture(temp.path(), "forwarder", "cloud", reported("1.18.1", "net", "cfg", "f", "r1"));
+        let stop = AtomicBool::new(false);
+        let store = AnalysisStore::open(&temp.path().join("analysis.sqlite3"))?;
+        // `prepare` closes the engine it identified; the network changes before the analysis.
+        let run = prepare(request.clone(), "Game".into(), &config, &stop)?;
+        set_answer(temp.path(), reported("1.18.1", "other", "cfg", "f", "r1"));
+        let error = analyse_game(run.clone(), &config, &store, &stop, |_, _| true).err().unwrap();
+        assert!(error.to_string().contains("remote engine has changed"), "{error}");
+        assert!(!temp.path().join("requests.txt").exists());
+        assert!(store.restore(run.clone())?.results.is_empty());
+        // A local engine can't continue a remote run, nor a remote engine a local one.
+        assert!(analyse_game(run.clone(), &local, &store, &stop, |_, _| true).is_err());
+        let local_run = prepare(request.clone(), "Game".into(), &local, &stop)?;
+        assert!(analyse_game(local_run, &config, &store, &stop, |_, _| true).is_err());
+        assert!(!temp.path().join("requests.txt").exists());
+        // The same engine again: analysed, with one engine for the check and the analysis.
+        set_answer(temp.path(), reported("1.18.1", "net", "cfg", "f", "r2"));
+        let before = engines_started(temp.path());
+        assert!(analyse_game(run, &config, &store, &stop, |_, _| true)?.complete());
+        assert_eq!(engines_started(temp.path()), before + 1);
+        assert_eq!(std::fs::read_to_string(temp.path().join("requests.txt"))?, "0\n1\n2\n");
+        Ok(())
+    }
+    #[cfg(unix)]
+    #[test]
+    fn deeper_candidates_need_the_same_remote_engine() -> Result<()> {
+        let temp = tempfile::tempdir()?; let (_, request) = fixture(temp.path());
+        let config = remote_fixture(temp.path(), "forwarder", "cloud", reported("1.18.1", "net", "cfg", "f", "r1"));
+        let stop = AtomicBool::new(false);
+        let store = AnalysisStore::open(&temp.path().join("analysis.sqlite3"))?;
+        let (run, engine) = identify_run(request.clone(), "Game".into(), &config, &stop, Some(1), &mut |_| {})?;
+        let run = analyse_game_with(run, engine, &config, &store, &stop, |_, _| true, &mut |_| {})?;
+        let refined = analyse_candidate(&run.run_id, 1, AnalysisVertex::Pass, 100, &config, &store, &stop)?;
+        assert_eq!(refined.refinements[0].candidate.visits, 100);
+        assert!(refined.refinements[0].provenance.remote.is_some());
+        set_answer(temp.path(), reported("1.18.1", "other", "cfg", "f", "r1"));
+        let error = analyse_candidate(&run.run_id, 1, AnalysisVertex::Pass, 200, &config, &store, &stop).err().unwrap();
+        assert!(error.to_string().starts_with("The remote engine has changed since this analysis (network kata1-b18: SHA-256 net… → other…)"), "{error}");
+        assert_eq!(store.load(&run.run_id)?.refinements[0].candidate.visits, 100);
+        Ok(())
+    }
+    #[test]
+    fn saved_runs_are_resumed_with_their_kind_of_engine() {
+        let working = Path::new("/work");
+        let local = Provenance { executable: "/k".into(), network: "/n".into(), config: "/c".into(), ..Default::default() };
+        let remote = Provenance { remote: Some(RemoteEngine { name: "cloud".into(), identity: None }), ..Default::default() };
+        let current_local = KataGoConfiguration::new("/k2", "/n2", "/c2", working);
+        let current_remote = KataGoConfiguration::remote("/moved/forwarder", "cloud", working);
+        let expected = KataGoConfiguration::new("/k", "/n", "/c", working);
+        assert_eq!(configuration_for_run(&local, Some(&current_remote), working), Some(expected.clone()));
+        assert_eq!(configuration_for_run(&local, None, working), Some(expected));
+        assert_eq!(configuration_for_run(&remote, Some(&current_remote), working), Some(current_remote));
+        assert_eq!(configuration_for_run(&remote, Some(&current_local), working), None);
+        assert_eq!(configuration_for_run(&remote, None, working), None);
+    }
+    #[test]
+    fn engine_changes_are_described() {
+        let remote = |version: &str, name: &str, identity: Option<serde_json::Value>| Provenance {
+            katago_version: Some(version.into()),
+            network: identity.as_ref().map(|i| i["network"].as_str().unwrap().to_owned()).unwrap_or(name.into()),
+            remote: Some(RemoteEngine { name: name.into(), identity: identity.map(|i| i.as_object().unwrap().clone()) }),
+            ..Default::default() };
+        let with = |network: &str, sha: &str, config: &str| Some(serde_json::json!({"network": network, "network_sha256": sha, "analysis_config_sha256": config}));
+        let base = remote("1.18.1", "cloud", with("kata1-b18", "aaaa", "c"));
+        assert_eq!(base.engine_change(&remote("1.18.2", "cloud", with("kata1-b28", "bbbb", "c"))),
+            "KataGo 1.18.1 → 1.18.2; network kata1-b18 → kata1-b28");
+        assert_eq!(base.engine_change(&remote("1.18.1", "cloud", with("kata1-b18", "aaaa", "d"))), "analysis configuration");
+        assert_eq!(base.engine_change(&remote("1.18.1", "cloud", None)),
+            "network kata1-b18 → not reported, engine \"cloud\"; analysis configuration");
+        assert_eq!(remote("1.18.1", "a", None).engine_change(&remote("1.18.1", "b", None)),
+            "network not reported, engine \"a\" → not reported, engine \"b\"");
+    }
+    #[test]
+    fn printable_record_describes_the_engine() {
+        let local = Provenance { engine_sha256: "e".into(), network_sha256: "n".into(), config_sha256: "c".into(), ..Default::default() };
+        assert_eq!(local.engine_record(), "Engine SHA-256: e\nNetwork SHA-256: n\nConfiguration SHA-256: c");
+        let remote = Provenance { katago_version: Some("1.18.1".into()), network: "kata1-b18".into(),
+            remote: Some(RemoteEngine { name: "cloud".into(), identity: serde_json::json!({"network_sha256": "n"}).as_object().cloned() }),
+            ..Default::default() };
+        assert_eq!(remote.engine_record(), "KataGo version: 1.18.1\nRemote engine: cloud\nNetwork: kata1-b18 (reported by the engine)\nNetwork SHA-256: n\nConfiguration SHA-256: not reported");
     }
 }
