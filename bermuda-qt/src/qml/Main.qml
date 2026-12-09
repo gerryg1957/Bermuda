@@ -134,9 +134,8 @@ ApplicationWindow {
         property var benchmarkRows: []
         property int testGeneration: 0
         readonly property bool savedRemote: KataGoEngine.isRemote(katagoSettings.engine)
-        // A saved local setup, for Guided setup; a saved remote engine opens as Remote engine.
-        readonly property bool hasSavedSetup: fromEnvironment("model")
-            || (!savedRemote && katagoSettings.model.length > 0)
+        // Your own installation, for Guided setup, kept while a remote engine is in use.
+        readonly property bool hasSavedSetup: KataGoEngine.hasLocalSetup(katagoSettings.model, environment)
         readonly property bool benchmarking: benchmarkStep >= 0
         property bool guidedTest: false
         property bool guidedSaved: false
@@ -462,6 +461,15 @@ ApplicationWindow {
                 ColumnLayout {
                     Layout.fillWidth: true
                     visible: katagoSetupDialog.guided
+                    Label {
+                        Layout.fillWidth: true
+                        wrapMode: Text.WordWrap
+                        visible: katagoSetupDialog.savedRemote
+                        text: (katagoSetupDialog.hasSavedSetup
+                            ? qsTr("Bermuda is using the remote engine \"%1\". Your own installation is kept: test it here, or choose Advanced and Save to use it again.")
+                            : qsTr("Bermuda is using the remote engine \"%1\". Installing KataGo here switches analysis back to this computer."))
+                            .arg(katagoSettings.remote_name)
+                    }
                     Label {
                         Layout.fillWidth: true
                         wrapMode: Text.WordWrap

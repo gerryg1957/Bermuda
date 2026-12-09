@@ -37,4 +37,7 @@ c.save(kept,{executable:'/env/katago'},false,{executable:'/env/katago',model:'/m
 assert.equal(kept.executable,'/saved/katago');assert.equal(kept.model,'/m2');
 assert.equal(c.program('remote','/k','/r'),'/r');assert.equal(c.program('','/k','/r'),'/k');
 assert.equal(c.program('remote','/k',undefined),'');
-console.log('PASS: absent engine setting is local, switching keeps both setups, remote selection keys, default names and reported engine');
+// Guided setup still shows your own installation while a remote engine is in use.
+assert.equal(c.hasLocalSetup(settings.model,{}),true);
+assert.equal(c.hasLocalSetup('',{}),false);assert.equal(c.hasLocalSetup(undefined,{model:'/env.bin.gz'}),true);
+console.log('PASS: absent engine setting is local, switching keeps both setups (Guided still shows your own), remote selection keys, default names and reported engine');

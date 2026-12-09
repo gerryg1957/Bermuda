@@ -43,6 +43,12 @@ function save(settings, environment, remote, fields) {
         if (!hasOverride(environment, key)) settings[key] = fields[key]
 }
 
+// Whether your own installation is set up (saved, or chosen by an environment
+// override), whichever engine is in use: Guided setup shows it either way.
+function hasLocalSetup(model, environment) {
+    return hasOverride(environment, "model") || String(model || "").length > 0
+}
+
 // The program to start for the saved engine choice.
 function program(engine, executable, remoteExecutable) {
     return isRemote(engine) ? String(remoteExecutable || "") : String(executable || "")
