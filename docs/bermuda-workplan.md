@@ -20,6 +20,12 @@ using an affected export to identify which export route needs correction.
 Review follow-ups to assess separately: Candidate moves retaining an old scroll
 position, and showing a full continuation automatically after investigation.
 
+Future feature request from Matt, 9 December 2026: automatically download the
+user's completed games from OGS into My games. Repeated imports should avoid
+duplicates and preserve existing saved analyses and studies. Account selection,
+access requirements and refresh timing are to be decided when this is scheduled.
+Recorded for later; no implementation or release dependency is introduced now.
+
 9 December 2026: Analysis workflow polish is prepared separately on top of
 cloud PR #2 (`f58341c`); Gerry has built and checked the workflow and row-height
 correction on the desktop. My games now shows the
