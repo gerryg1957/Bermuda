@@ -24,6 +24,26 @@ Kirigami.AbstractCard {
     }
     signal libraryTabRequested(int index)
     signal gameSelected(var game)
+    signal analysisRequested(var game, string action)
+    property var activeAnalysisGameId: -1
+    property bool analysisBusy: false
+    property var activeAnalysisReport: ({})
+    readonly property var analysisStates: {
+        try { return JSON.parse(myGamesGameModel.analysis_status_json || "{}") }
+        catch (error) { return ({}) }
+    }
+    function refreshAnalysisStatus() {
+        if (visible && libraryNavigation && showingMyGames && myGamesProjectLoaded)
+            myGamesGameModel.refreshAnalysis()
+    }
+    onVisibleChanged: if (visible) Qt.callLater(refreshAnalysisStatus)
+    onAnalysisBusyChanged: Qt.callLater(refreshAnalysisStatus)
+    Timer {
+        interval: 2000; repeat: true
+        running: root.visible && root.libraryNavigation && root.showingMyGames && root.analysisBusy
+        onTriggered: root.refreshAnalysisStatus()
+    }
+
     signal removeSelectedMyGameRequested()
     signal continuationCandidateSelected(int boardX, int coreY, int count)
     signal continuationFilterCleared()
@@ -72,6 +92,8 @@ Kirigami.AbstractCard {
         showingMyGames
         ? myGamesGameModel
         : databaseGameModel
+
+    onGameModelChanged: Qt.callLater(refreshAnalysisStatus)
 
     property int selectedRow: -1
     property int databaseSelectedRow: -1
@@ -279,7 +301,13 @@ Kirigami.AbstractCard {
     property bool sortThirdAscending: true
 
     property bool whiteColumnFirst: false
-    readonly property real catalogueTableWidth: playerColumnWidth * 2 + 32 + dateColumnWidth + resultColumnWidth + komiColumnWidth + eventColumnWidth + 24
+    readonly property real catalogueTableWidth: playerColumnWidth * 2 + 32 + dateColumnWidth + resultColumnWidth + komiColumnWidth + eventColumnWidth + (showingMyGames ? analysisColumnWidth : 0) + 24
+    Label { id: analysisColumnFontProbe; visible: false }
+    TextMetrics { id: analysisResumeWidth; font: analysisColumnFontProbe.font; text: qsTr("Resume · 999/999") }
+    TextMetrics { id: analysisRunningWidth; font: analysisColumnFontProbe.font; text: qsTr("Analysing · 999/999") }
+    readonly property int analysisColumnWidth: Math.ceil(Math.max(170,
+        analysisResumeWidth.advanceWidth + 80,
+        analysisRunningWidth.advanceWidth + 40))
     readonly property int playerColumnWidth: 135
     readonly property int dateColumnWidth: 95
     readonly property int resultColumnWidth: 60
@@ -736,9 +764,13 @@ Kirigami.AbstractCard {
 
     Connections {
         target: myGamesGameModel
+        function onLoading_moreChanged() {
+            if (!myGamesGameModel.loading_more) root.refreshAnalysisStatus()
+        }
 
         function onLoadFinished(success) {
             root.myGamesProjectLoaded = success
+            if (success) root.refreshAnalysisStatus()
         }
     }
 
@@ -1873,6 +1905,15 @@ Kirigami.AbstractCard {
     }
 
     Label {
+        text: qsTr("Analysis")
+        visible: root.libraryNavigation && root.showingMyGames
+        Layout.preferredWidth: root.analysisColumnWidth
+        Layout.maximumWidth: root.analysisColumnWidth
+        padding: Kirigami.Units.smallSpacing
+        font.bold: true
+    }
+
+    Label {
         text: qsTr("Result")
         Layout.preferredWidth: root.resultColumnWidth
         Layout.maximumWidth: root.resultColumnWidth
@@ -2141,7 +2182,7 @@ Kirigami.AbstractCard {
                     required property int firstMatchBottom
 
                     width: root.libraryNavigation ? searchView.contentWidth : searchView.width
-                    height: Math.round(Kirigami.Units.gridUnit * 1.75)
+                    height: Math.max(Math.round(Kirigami.Units.gridUnit * 1.75), implicitHeight)
                     rightPadding: searchVerticalScrollBar.width + 4
                     clip: true
 
@@ -2411,7 +2452,11 @@ Kirigami.AbstractCard {
                 required property string komi
 
                 width: root.libraryNavigation ? gameView.contentWidth : gameView.width
-                height: Math.round(Kirigami.Units.gridUnit * 1.75)
+                // Match Saved studies' 38px rows. Grow only when the actual
+                // text or native controls need more room, not with gridUnit.
+                topPadding: 0
+                bottomPadding: 0
+                height: Math.max(38, Math.ceil(contentItem.implicitHeight))
                 rightPadding: verticalScrollBar.width + 4
                 clip: true
 
@@ -2427,9 +2472,9 @@ Kirigami.AbstractCard {
                         rightMargin: verticalScrollBar.width + 4
                     }
 
-                    height: parent.height - 4
+                    height: parent.height
 
-                    radius: 4
+                    radius: 0
 
                     // Selection stays solid; recent imports use a quiet tint and outline.
                     border.width: rowDelegate.recentlyImported && !rowDelegate.highlighted ? 1 : 0
@@ -2502,6 +2547,26 @@ Kirigami.AbstractCard {
                         elide: Text.ElideRight
                         clip: true
                         leftPadding: Kirigami.Units.smallSpacing
+                    }
+
+                    GameAnalysisCell {
+                        visible: root.libraryNavigation && root.showingMyGames
+                        Layout.preferredWidth: root.analysisColumnWidth - 8
+                        Layout.maximumWidth: root.analysisColumnWidth - 8
+                        Layout.leftMargin: 4
+                        Layout.rightMargin: 4
+                        active: root.analysisBusy && root.activeAnalysisGameId === rowDelegate.gameId
+                        analysisBusy: root.analysisBusy
+                        coverage: active && root.activeAnalysisReport.total
+                            ? root.activeAnalysisReport : root.analysisStates[String(rowDelegate.gameId)] || null
+                        errorText: myGamesGameModel.analysis_error
+                        onRequested: function(action) {
+                            if (action === "retry") { root.refreshAnalysisStatus(); return }
+                            root.selectedRow = rowDelegate.index
+                            const game = rowDelegate.gameDetails()
+                            root.selectedMyGame = game
+                            root.analysisRequested(game, action)
+                        }
                     }
 
                     Label {

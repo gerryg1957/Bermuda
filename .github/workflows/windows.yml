@@ -2,17 +2,6 @@ name: Windows package
 
 on:
   workflow_dispatch:
-  push:
-    paths:
-      - '.github/workflows/windows.yml'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - 'src/**'
-      - 'bermuda-qt/Cargo.toml'
-      - 'bermuda-qt/build.rs'
-      - 'bermuda-qt/src/**'
-      - 'packaging/windows/**'
-      - 'tests/file-paths.cjs'
 
 permissions:
   contents: read

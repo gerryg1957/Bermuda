@@ -67,6 +67,8 @@ mod ffi {
         #[qproperty(bool, can_redo_study_edit)]
         #[qproperty(QString, error_message)]
         #[qproperty(bool, whole_game_busy)]
+        #[qproperty(bool, whole_game_preparing)]
+        #[qproperty(QString, whole_game_notice)]
         #[qproperty(bool, candidate_analysis_busy)]
         #[qproperty(QString, whole_game_status)]
         #[qproperty(QString, whole_game_report)]
@@ -600,6 +602,8 @@ pub struct BermudaAppRust {
     can_redo_study_edit: bool,
     error_message: QString,
     whole_game_busy: bool,
+    whole_game_preparing: bool,
+    whole_game_notice: QString,
     candidate_analysis_busy: bool,
     whole_game_status: QString,
     whole_game_report: QString,
@@ -647,6 +651,8 @@ impl Default for BermudaAppRust {
             can_redo_study_edit: false,
             error_message: QString::default(),
             whole_game_busy: false,
+            whole_game_preparing: false,
+            whole_game_notice: QString::default(),
             candidate_analysis_busy: false,
             whole_game_status: QString::default(),
             whole_game_report: QString::from("{}"),
@@ -2992,6 +2998,7 @@ impl ffi::BermudaApp {
         })();
         match loaded {
             Ok((run, position)) => {
+                self.as_mut().set_whole_game_notice(QString::default());
                 self.as_mut().rust_mut().whole_game_position = Some(position);
                 self.as_mut().set_whole_game_report(QString::from(whole_game_report(&run)));
                 self.as_mut().set_whole_game_status(QString::from("Saved report-card decision opened"));
@@ -3021,6 +3028,7 @@ impl ffi::BermudaApp {
         })();
         match loaded {
             Ok((run, position)) => {
+                self.as_mut().set_whole_game_notice(QString::default());
                 self.as_mut().rust_mut().whole_game_position = Some(position);
                 let status = format!("Saved analysis opened · {} / {} positions · {} · komi {} · {} visits",
                     run.results.len(), run.total(), run.request.rules, run.request.komi, run.request.max_visits);
@@ -3075,8 +3083,17 @@ impl ffi::BermudaApp {
         self.as_mut().release_katago();
         let stop = Arc::new(AtomicBool::new(false));
         self.as_mut().rust_mut().whole_game_stop = Some(WholeGameStop(Arc::clone(&stop)));
+        // Engine identification can take time, particularly for a cloud start.
+        // Keep this game's saved graph visible until the identified run is restored.
+        let saved: serde_json::Value = serde_json::from_str(&self.rust().whole_game_report.to_string()).unwrap_or_default();
+        let same_scope = saved.get("focus_turn").and_then(|v| v.as_u64()) == focus_turn.map(u64::from);
+        let previous_run = if self.rust().whole_game_position.as_ref() == Some(&position) && same_scope {
+            saved.get("run_id").and_then(|v| v.as_str()).map(str::to_owned)
+        } else { None };
         self.as_mut().rust_mut().whole_game_position = Some(position);
-        self.as_mut().set_whole_game_report(QString::from("{}"));
+        if previous_run.is_none() { self.as_mut().set_whole_game_report(QString::from("{}")); }
+        self.as_mut().set_whole_game_preparing(true);
+        self.as_mut().set_whole_game_notice(QString::default());
         self.as_mut().set_whole_game_busy(true);
         self.as_mut().set_whole_game_status(QString::from("Identifying engine and network; loading saved results…"));
         let qt_thread = self.qt_thread();
@@ -3087,6 +3104,11 @@ impl ffi::BermudaApp {
                 // A remote engine is started to identify the run, then analyses it.
                 let mut waiting = |status: &str| show_engine_wait(&qt_thread, &stop, status);
                 let (run, engine) = bermuda::game_analysis::identify_run(request, title, &configuration, &stop, focus_turn, &mut waiting)?;
+                if previous_run.as_ref().is_some_and(|id| id != &run.run_id) {
+                    let _ = qt_thread.queue(|mut app| {
+                        app.as_mut().set_whole_game_notice(QString::from("This engine or these settings use a different analysis. Your earlier results are still saved."));
+                    });
+                }
                 let store = bermuda::game_analysis::AnalysisStore::open(&path)?;
                 bermuda::game_analysis::analyse_game_with(run, engine, &configuration, &store, &stop, |run, _| {
                     let initial = *initial_count.get_or_insert(run.results.len());
@@ -3098,11 +3120,13 @@ impl ffi::BermudaApp {
                     let report = whole_game_report(run);
                     qt_thread.queue(move |mut app| {
                         app.as_mut().set_whole_game_report(QString::from(report));
+                        app.as_mut().set_whole_game_preparing(false);
                         app.as_mut().set_whole_game_status(QString::from(status));
                     }).is_ok()
                 }, &mut waiting)
             })();
             let _ = qt_thread.queue(move |mut app| {
+                app.as_mut().set_whole_game_preparing(false);
                 app.as_mut().set_whole_game_busy(false);
                 match result {
                     Ok(run) => {

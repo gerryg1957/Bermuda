@@ -100,5 +100,5 @@ assert result and result.startswith("PASS:"), result
 from PySide6.QtCore import QObject
 heading = root.findChild(QObject, "recordedMoveHeading")
 assert heading is not None and heading.property("visible")
-assert heading.property("text") == "□ Played: Black D16 · move 99"
+assert heading.property("text") == "Before move 99 · Black played D16"
 print(result)

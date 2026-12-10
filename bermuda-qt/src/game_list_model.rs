@@ -54,6 +54,9 @@ pub struct GameListModelRust {
     occurrence_mode: bool,
     project_path: String,
     query: Option<GameListQuery>,
+    analysis_status_json: QString,
+    analysis_error: QString,
+    analysis_loading: bool,
 }
 
 #[cxx_qt::bridge]
@@ -90,7 +93,14 @@ pub mod ffi {
         #[qproperty(bool, loading_more)]
         #[qproperty(bool, has_more)]
         #[qproperty(bool, occurrence_mode)]
+        #[qproperty(QString, analysis_status_json)]
+        #[qproperty(QString, analysis_error)]
+        #[qproperty(bool, analysis_loading)]
         type GameListModel = super::GameListModelRust;
+
+        #[qinvokable]
+        #[cxx_name = "refreshAnalysis"]
+        fn refresh_analysis(self: Pin<&mut GameListModel>) -> bool;
 
         #[qinvokable]
         #[cxx_name = "loadMore"]
@@ -314,6 +324,57 @@ pub mod ffi {
 }
 
 impl ffi::GameListModel {
+    fn refresh_analysis(mut self: Pin<&mut Self>) -> bool {
+        if self.rust().analysis_loading || self.rust().loading || self.rust().loading_more
+            || self.rust().project_path.is_empty() { return false; }
+        let path = self.rust().project_path.clone();
+        let generation = self.rust().load_generation;
+        let row_count = self.rust().rows.len();
+        let ids: std::collections::BTreeSet<_> = self.rust().rows.iter().map(|row| row.game_id).collect();
+        self.as_mut().set_analysis_loading(true);
+        let qt_thread = self.qt_thread();
+        std::thread::spawn(move || {
+            let result = (|| -> anyhow::Result<_> {
+                let project = ProjectManager::new().open(&path)?;
+                let games = project.game_store()?;
+                let mut positions = Vec::new();
+                for id in &ids {
+                    let states = games.positions(*id)?;
+                    positions.push(bermuda::analysis_position_from_states(&states, states.len().saturating_sub(1))?);
+                }
+                let analysis = crate::app::katago_working_directory().map_err(anyhow::Error::msg)?
+                    .join("game-analysis.sqlite3");
+                let coverage = bermuda::game_analysis::AnalysisStore::coverage(&analysis, &positions)?;
+                let mut states = serde_json::Map::new();
+                for (id, saved) in ids.into_iter().zip(coverage) {
+                    states.insert(id.to_string(), saved.map(|s| serde_json::json!({
+                        "state": if s.completed >= s.total { "complete" } else { "partial" },
+                        "completed": s.completed, "total": s.total, "run_id": s.run_id
+                    })).unwrap_or_else(|| serde_json::json!({"state": "none"})));
+                }
+                Ok(serde_json::Value::Object(states).to_string())
+            })();
+            let _ = qt_thread.queue(move |mut model| {
+                model.as_mut().set_analysis_loading(false);
+                if model.rust().load_generation != generation || model.rust().rows.len() != row_count {
+                    model.as_mut().refresh_analysis();
+                    return;
+                }
+                match result {
+                    Ok(json) => {
+                        model.as_mut().set_analysis_status_json(QString::from(json));
+                        model.as_mut().set_analysis_error(QString::default());
+                    }
+                    Err(error) => {
+                        model.as_mut().set_analysis_status_json(QString::from("{}"));
+                        model.as_mut().set_analysis_error(QString::from(error.to_string()));
+                    }
+                }
+            });
+        });
+        true
+    }
+
     fn row_count(&self, parent: &QModelIndex) -> i32 {
         if parent.is_valid() {
             return 0;
@@ -571,6 +632,8 @@ impl ffi::GameListModel {
         };
 
         self.as_mut().set_error_message(QString::default());
+        self.as_mut().set_analysis_status_json(QString::from("{}"));
+        self.as_mut().set_analysis_error(QString::default());
         self.as_mut().set_loading(true);
         self.as_mut().set_loading_more(false);
         self.as_mut().set_has_more(false);

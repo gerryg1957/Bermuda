@@ -6,6 +6,107 @@
 
 ## Latest workflow update
 
+9 December 2026 close-out: Gerry accepted the analysis workflow and UI polish,
+including catalogue density, decision columns, graph marker labels and concise
+analysis status messages. About now credits Gerry for project creation,
+direction, interface design and testing; Matt Marsh for remote KataGo integration
+and cloud testing; and ChatGPT/Codex and Claude for development assistance.
+The dialog scrolls on smaller screens and its project links wrap.
+
+**Packaging hold:** do not prepare new release packages, including Windows,
+until Matt is happier with the cloud option. This does not block source fixes.
+Windows packaging is manual during this hold: use Actions → Windows package →
+Run workflow only when packaging resumes. Source pushes do not start it.
+Next polish follow-up: reproduce and fix the reported PDF header problem,
+using an affected export to identify which export route needs correction.
+Review follow-ups to assess separately: Candidate moves retaining an old scroll
+position, and showing a full continuation automatically after investigation.
+
+Future feature request from Matt, 9 December 2026: automatically download the
+user's completed games from OGS into My games. Repeated imports should avoid
+duplicates and preserve existing saved analyses and studies. Account selection,
+access requirements and refresh timing are to be decided when this is scheduled.
+Recorded for later; no implementation or release dependency is introduced now.
+
+9 December 2026: Analysis workflow polish is prepared separately on top of
+cloud PR #2 (`f58341c`); Gerry has built and checked the workflow and row-height
+correction on the desktop. My games now shows the
+latest saved whole-game coverage and offers Analyse game, Resume analysis or
+Review analysis. Partial games also offer Review saved positions; an active
+review run offers View progress. Ordinary row clicks still open Study. First
+analysis opens the review settings for checking; Resume restores saved rules,
+komi and visits before starting. Status lookup is asynchronous, read-only and
+independent of player-name identification or the current engine. It is limited
+to loaded My games rows and never scans the professional catalogue.
+
+Review keeps saved results visible during engine identification, reports when
+the current engine/settings select a different run, and retains previous
+results after a startup failure. The graph, progress, Pause, tabs and decision
+filters remain above the scrolling details. Decisions use compact columns;
+before/after figures appear only for the selected move. General explanation
+and saved analysis settings are available under About these estimates.
+
+Validation: core/integration tests, catalogue coverage tests (absent database,
+complete/partial/latest runs, history and scope, removed engine files), actual
+Qt 6 review/cell tests at 1000×850 and 640×650, navigation-route tests and QML
+parsing pass. Full Rust/Qt compilation is not available in the test environment
+because the Qt development installation is missing. Gerry subsequently checked
+the native build and workflow. No engine defaults, run identities,
+analysis concurrency or saved analyses are changed by this patch.
+
+Desktop follow-up: catalogue and search-result rows now honour their native
+content height and padding. Fixed row heights clipped analysis buttons and
+text with the desktop style. A Qt test of the actual catalogue delegate
+reproduces the clipping before the correction and passes afterwards for
+pending, partial and complete states at 10, 14, 20 and 28 point fonts.
+
+Compact follow-up, accepted on desktop: My games combines coverage
+and action into one button (Analyse, Resume with saved-position count, or
+Review with a completion tick). Partial games retain their saved-review menu.
+The narrower analysis column follows the font size. Review combines its move
+heading, groups settings/saved results/reanalysis/help under Analysis, and hides
+the completed progress bar and idle Pause. Start, Resume and active Pause stay
+directly available. Graph measure, estimate, navigation and suggestions share
+a wrapping strip, leaving more room for decisions without reducing font size.
+Errors and partial progress remain explicit. Qt interaction/layout checks cover
+the menu actions, complete/partial/busy/error states, narrow windows and enlarged
+fonts; QML parsing passes. No analysis or storage behaviour changes.
+
+Row-spacing follow-up: catalogue rows now use two-pixel vertical padding and
+analysis buttons size to their text, avoiding the theme's dialog-button minimum
+height. Fonts and horizontal layout are unchanged. The actual delegate passes
+the existing 10/14/20/28-point clipping checks; the 10-point test row falls from
+40 to 28 pixels. Superseded by the catalogue density follow-up below after
+comparison with Saved studies on Gerry's desktop.
+
+Decision-table follow-up: headings and rows share column widths and padding,
+including the scrollbar allowance. Numeric values stay right-aligned even when
+their digit counts differ. Qt checks compare every column against its heading
+at narrow/wide sizes and enlarged fonts; Gerry accepted the desktop layout.
+
+Catalogue density follow-up: match Saved studies' 38-pixel starting row height,
+remove the outer vertical gap and grow rows only for their actual content.
+This replaces the theme-scaled grid-unit minimum. Native analysis buttons keep
+their natural height, including styles that draw text in the background.
+Horizontal columns and font sizes stay unchanged. Layout checks cover standard
+and enlarged theme grid units and fonts. Gerry confirmed the home layout on KDE.
+
+Graph marker legend: a short label beside the graph controls identifies the
+largest win-chance drops or point losses, following the Decisions ranking and
+colour filters. Its tooltip explains the eight-move limit and how to investigate.
+The legend wraps in narrow panels and hides when there are no matching decisions.
+
+Investigation status follow-up: review shows a short task message while a move
+is investigated, rather than engine startup/backend/model diagnostics. Whole-game
+engine wait messages are similarly kept out of the reading flow; saved-position
+progress and errors remain visible. Raw status stays available in the tooltip.
+Qt checks cover changing local/remote diagnostics without moving the graph,
+stopping, completion, errors and whole-game progress. Gerry accepted the result.
+The same presentation now covers Report card batch startup and reconnects, both
+on the report and in its progress dialog. Game counts/rates and failures stay
+visible; setup/test diagnostics remain available in their existing screen.
+
+
 9 December 2026: Pattern search gains **Search this position** and
 **Find previous match**. Repeating a search uses the displayed board and keeps
 its selected rectangle and database. Finding a previous match walks backwards
