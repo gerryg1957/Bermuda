@@ -15,6 +15,8 @@ The dialog scrolls on smaller screens and its project links wrap.
 
 **Packaging hold:** do not prepare new release packages, including Windows,
 until Matt is happier with the cloud option. This does not block source fixes.
+Windows packaging is manual during this hold: use Actions → Windows package →
+Run workflow only when packaging resumes. Source pushes do not start it.
 Next polish follow-up: reproduce and fix the reported PDF header problem,
 using an affected export to identify which export route needs correction.
 Review follow-ups to assess separately: Candidate moves retaining an old scroll
