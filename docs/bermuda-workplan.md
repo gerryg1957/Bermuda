@@ -2,7 +2,7 @@
 
 **Status:** Canonical project-wide work plan.
 
-**Last updated:** 9 December 2026.
+**Last updated:** 10 December 2026.
 
 ## Latest workflow update
 
@@ -646,6 +646,29 @@ harvesting” are open ideas, not agreed features.
 ## Parallel maintenance
 
 These activities do not need their own major stage.
+
+### Planned: consolidate local files and installation paths
+
+Requested by Gerry on 10 December 2026; deferred housekeeping.
+
+- Establish one organised support location for installed KataGo engines, networks,
+  configurations and the preserved fallback. The working engine should have a
+  stable installation path independent of disposable source/build directories.
+- Group packages, benchmarks, logs and recovery copies in a clear development or
+  archive area. Document what is essential, reproducible or safe to remove,
+  including signing keys and tuning files; Downloads should not hold required
+  runtime files.
+- Document the locations of games, studies and saved analyses, and provide an
+  **Open data folder** action. Keep the source repository's role distinct.
+- Plan a reversible migration: inventory current dependencies, copy and verify
+  files, update launchers and saved paths, then test before retiring old locations.
+  Preserve saved analyses and their reuse, configuration contents, and the working
+  OpenCL fallback.
+
+Acceptance: Bermuda launches and analyses normally from the consolidated setup,
+existing studies and saved analyses still open, and the cleanup guide clearly
+identifies disposable files. Record the final layout and recovery route. This
+entry schedules future work only; it does not move files or change packaging now.
 
 ### Real-use testing
 
