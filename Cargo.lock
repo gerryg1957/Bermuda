@@ -92,6 +92,7 @@ dependencies = [
  "anyhow",
  "clap",
  "rayon",
+ "reqwest",
  "rusqlite",
  "serde",
  "serde_json",

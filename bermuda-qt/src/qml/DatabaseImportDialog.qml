@@ -5,6 +5,8 @@ import QtQuick.Dialogs
 import "FilePaths.js" as FilePaths
 
 Dialog {
+    leftPadding: 16
+    rightPadding: 16
     id: root
 
     property var operationModel

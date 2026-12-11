@@ -2,7 +2,7 @@
 
 **Status:** Canonical project-wide work plan.
 
-**Last updated:** 10 December 2026.
+**Last updated:** 11 December 2026.
 
 ## Latest workflow update
 
@@ -22,11 +22,78 @@ using an affected export to identify which export route needs correction.
 Review follow-ups to assess separately: Candidate moves retaining an old scroll
 position, and showing a full continuation automatically after investigation.
 
-Future feature request from Matt, 9 December 2026: automatically download the
-user's completed games from OGS into My games. Repeated imports should avoid
-duplicates and preserve existing saved analyses and studies. Account selection,
-access requirements and refresh timing are to be decided when this is scheduled.
-Recorded for later; no implementation or release dependency is introduced now.
+OGS import, 11 December 2026: Gerry confirmed the first implementation works
+on the desktop. My games → Add games now offers From files and From OGS. The OGS
+dialog resolves a username/profile URL to a stable player ID, asks the user to
+confirm it is their account, and remembers that account and the starting date.
+The initial range is the last 90 days; it uses UTC completion dates, including
+both endpoints, so older correspondence games completed recently are included.
+Reopening the dialog extends the end date to today. Get games/Fetch again checks
+the chosen range and downloads only records not successfully imported before.
+
+This first version imports public, completed, non-annulled individual 19×19
+games. No login is required. Private games, ongoing games, team games and other
+board sizes are excluded. There is no automatic background/startup fetching in
+this increment; a user starts each fetch. Importing does not start analysis or
+replace the current study. Existing canonical games and analysis are preserved;
+the OGS player ID identifies the user's colour even after a username change,
+and attaches it to the existing Me identity. Successful remote IDs and original
+downloaded SGFs are retained inside the personal project's database.
+
+Downloads are serial, paced and bounded, with limited retries for rate limits
+and server errors. Stop retains completed imports. A repeat checks the full
+selected range, retries failures and repairs interrupted indexing without
+advancing past missing games. Removing a game also removes its import-history
+entry, so it can be fetched again deliberately. The result shows added,
+already-present, skipped and failed counts, with an optional Analysis options
+route. There are no automatic requests when Bermuda starts.
+
+Validation: 323 core unit tests pass (one pre-existing ignored test), including
+OGS pagination, duplicate recognition, unchanged saved analysis and Me identity,
+completion-date filtering, retry, cancellation, HTTP rate-limit handling and
+redirect rejection. The actual QML dialog is exercised with a stand-in model
+at several window/font sizes; existing catalogue and review-entry checks pass.
+A native Rust/Qt compile check also passes. A live isolated-library check
+resolved Gerry's account, fetched the December
+AciuZG game and recognised it on the next fetch without duplication. Gerry's
+own library was not accessed during development. Packaging remains on hold.
+
+Dialog polish follow-up: all Bermuda-owned dialogs now explicitly use 16 logical
+pixels of left/right content padding, including nested confirmations, About,
+OGS import and KataGo setup. This avoids relying on desktop styles that leave
+the content flush against the frame. The About-only inner inset is removed,
+and custom OGS/setup button rows align with the content. Native file/folder
+choosers keep their system-provided appearance.
+
+My games removal follow-up: each catalogue row has one compact game-actions
+menu beside Analyse/Resume/Review, also available with a right-click. The menu
+selects that row without opening Study; Remove from My games opens a confirmation
+showing the players and date, with explicit Remove and Cancel buttons. The
+confirmation keeps its original target if the selection changes. The separate
+Remove selected game toolbar button is removed. Partial analysis retains
+Review saved positions in the same menu; normal row/analysis clicks keep their
+existing routes. Removal in the row menu is unavailable during analysis.
+Offscreen interaction and layout checks use a fake store, including cancellation
+and preserving an unrelated open Study. Gerry subsequently accepted the
+clearer joined-button version described below on the desktop.
+
+Discoverability follow-up: Gerry found the ellipsis too easy to miss. Replaced
+it with a bordered dropdown arrow adjoining the main action at the same height;
+the column is now Actions. The shared dropdown/right-click menu contains Open
+in Study, Review saved analysis when available, Analyse/Resume/View progress
+as appropriate, and a separated Remove from My games. The main button still
+performs its existing one-click action. Offscreen checks cover these routes,
+unknown/busy states and joined-button geometry at enlarged font sizes.
+
+11 December 2026 close-out: Gerry confirmed OGS import works, accepted the
+dialog padding and described the final joined game-action buttons as much
+better. These changes are accepted for the development source and committed
+together. Release packaging, including Windows, remains on hold.
+
+PandaNet integration is deferred; downloaded SGFs continue through From files.
+Scheduled fetching and any private-account access are future increments, not
+part of this initial public-game import. The small About-dialog side-padding
+request is also included in this source update.
 
 9 December 2026: Analysis workflow polish is prepared separately on top of
 cloud PR #2 (`f58341c`); Gerry has built and checked the workflow and row-height
@@ -634,6 +701,11 @@ games into My Games for subsequent analysis.
 ### 6. Later: play other people
 
 Peer-to-peer play and/or Bermuda as an OGS playing client.
+
+For ongoing online games, disable engine analysis, suggestions, pattern/joseki
+lookup and other study assistance. Study tools become available after the game
+has finished. This is a design requirement for a future playing client; the
+current OGS feature only imports completed public games.
 
 Alongside this sequence, continue release maintenance, session continuity,
 measured search-speed improvements, search correctness checks and better

@@ -5,6 +5,8 @@ import org.kde.kirigami as Kirigami
 import org.bermuda.app
 
 Dialog {
+    leftPadding: 16
+    rightPadding: 16
     id: root
 
     parent: Overlay.overlay
@@ -172,6 +174,8 @@ Dialog {
     }
 
     Dialog {
+        leftPadding: 16
+        rightPadding: 16
         id: unlinkAliasConfirmation
 
         parent: Overlay.overlay
@@ -203,6 +207,8 @@ Dialog {
     }
 
     Dialog {
+        leftPadding: 16
+        rightPadding: 16
         id: removeIdentityConfirmation
 
         parent: Overlay.overlay

@@ -45,6 +45,7 @@ Kirigami.AbstractCard {
     }
 
     signal removeSelectedMyGameRequested()
+    signal removeMyGameRequested(var game)
     signal continuationCandidateSelected(int boardX, int coreY, int count)
     signal continuationFilterCleared()
     signal sourceContinuationMapReady(var points)
@@ -59,6 +60,7 @@ Kirigami.AbstractCard {
     signal manageMyNamesRequested()
     signal personalReportRequested()
     signal addMyGamesRequested()
+    signal addOgsGamesRequested()
     property bool importEnabled: true
     property var importedGameIds: []
     function showImportedGames(ids) {
@@ -307,7 +309,7 @@ Kirigami.AbstractCard {
     TextMetrics { id: analysisRunningWidth; font: analysisColumnFontProbe.font; text: qsTr("Analysing · 999/999") }
     readonly property int analysisColumnWidth: Math.ceil(Math.max(170,
         analysisResumeWidth.advanceWidth + 80,
-        analysisRunningWidth.advanceWidth + 40))
+        analysisRunningWidth.advanceWidth + 80))
     readonly property int playerColumnWidth: 135
     readonly property int dateColumnWidth: 95
     readonly property int resultColumnWidth: 60
@@ -1199,6 +1201,8 @@ Kirigami.AbstractCard {
                          appliedCatalogueDateTo, appliedCatalogueResult)
 
     Dialog {
+        leftPadding: 16
+        rightPadding: 16
         id: extraFiltersDialog
         parent: Overlay.overlay
         anchors.centerIn: parent
@@ -1267,6 +1271,8 @@ Kirigami.AbstractCard {
     }
 
     Dialog {
+        leftPadding: 16
+        rightPadding: 16
         id: catalogueSortDialog
         parent: Overlay.overlay
         anchors.centerIn: parent
@@ -1455,6 +1461,8 @@ Kirigami.AbstractCard {
     }
 
     Dialog {
+        leftPadding: 16
+        rightPadding: 16
         id: resultSortDialog
         parent: Overlay.overlay
         anchors.centerIn: parent
@@ -1516,9 +1524,15 @@ Kirigami.AbstractCard {
         Layout.fillWidth: true
         spacing: 8
         Button {
-            text: qsTr("Add games…")
+            text: qsTr("Add games ▾")
             enabled: root.importEnabled && !root.catalogueLoading
-            onClicked: root.addMyGamesRequested()
+            onClicked: addGamesMenu.open()
+            Menu {
+                id: addGamesMenu
+                y: parent.height
+                MenuItem { text: qsTr("From files…"); onTriggered: root.addMyGamesRequested() }
+                MenuItem { text: qsTr("From OGS…"); onTriggered: root.addOgsGamesRequested() }
+            }
         }
         Button {
             text: qsTr("Report card")
@@ -1770,7 +1784,7 @@ Kirigami.AbstractCard {
 
         Flow {
             Layout.fillWidth: true
-            visible: mainTabs.currentIndex === 1
+            visible: mainTabs.currentIndex === 1 && root.importedGameIds.length > 0
             spacing: Kirigami.Units.smallSpacing
 
             Button {
@@ -1779,12 +1793,6 @@ Kirigami.AbstractCard {
                 onClicked: root.importedGameIds = []
                 ToolTip.visible: hovered
                 ToolTip.text: qsTr("Clear the recent-import markers; keep all games and the current selection")
-            }
-
-            Button {
-                text: qsTr("Remove selected game…")
-                enabled: root.removeSelectedMyGameEnabled
-                onClicked: root.removeSelectedMyGameRequested()
             }
         }
 
@@ -1905,7 +1913,7 @@ Kirigami.AbstractCard {
     }
 
     Label {
-        text: qsTr("Analysis")
+        text: qsTr("Actions")
         visible: root.libraryNavigation && root.showingMyGames
         Layout.preferredWidth: root.analysisColumnWidth
         Layout.maximumWidth: root.analysisColumnWidth
@@ -2461,6 +2469,7 @@ Kirigami.AbstractCard {
                 clip: true
 
                 readonly property bool recentlyImported: root.showingMyGames && root.importedGameIds.indexOf(gameId) >= 0
+                property var menuGame: null
                 highlighted: root.selectedRow === index
 
                 background: Rectangle {
@@ -2513,6 +2522,14 @@ Kirigami.AbstractCard {
                     root.gameSelected(game)
                 }
 
+                // Right-click manages the row without opening or replacing Study.
+                MouseArea {
+                    anchors.fill: parent
+                    acceptedButtons: Qt.RightButton
+                    enabled: root.libraryNavigation && root.showingMyGames
+                    onClicked: rowActions.openMenu()
+                }
+
                 contentItem: RowLayout {
                     spacing: 0
 
@@ -2550,6 +2567,7 @@ Kirigami.AbstractCard {
                     }
 
                     GameAnalysisCell {
+                        id: rowActions
                         visible: root.libraryNavigation && root.showingMyGames
                         Layout.preferredWidth: root.analysisColumnWidth - 8
                         Layout.maximumWidth: root.analysisColumnWidth - 8
@@ -2560,6 +2578,21 @@ Kirigami.AbstractCard {
                         coverage: active && root.activeAnalysisReport.total
                             ? root.activeAnalysisReport : root.analysisStates[String(rowDelegate.gameId)] || null
                         errorText: myGamesGameModel.analysis_error
+                        canRemove: root.showingMyGames && rowDelegate.gameSourceId >= 0
+                        gameLabel: rowDelegate.blackPlayer + " — " + rowDelegate.whitePlayer
+                        onMenuOpened: {
+                            root.selectedRow = rowDelegate.index
+                            // Keep the menu's target independent of any later selection.
+                            rowDelegate.menuGame = rowDelegate.gameDetails()
+                            root.selectedMyGame = rowDelegate.menuGame
+                        }
+                        onRemovalRequested: root.removeMyGameRequested(rowDelegate.menuGame)
+                        onStudyRequested: {
+                            root.selectedRow = rowDelegate.index
+                            const game = rowDelegate.menuGame || rowDelegate.gameDetails()
+                            root.selectedMyGame = game
+                            root.gameSelected(game)
+                        }
                         onRequested: function(action) {
                             if (action === "retry") { root.refreshAnalysisStatus(); return }
                             root.selectedRow = rowDelegate.index

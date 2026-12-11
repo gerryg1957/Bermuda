@@ -5,6 +5,8 @@ import org.bermuda.app
 import "MoveMap.js" as Map
 
 Dialog {
+    leftPadding: 16
+    rightPadding: 16
     id: dialog
     objectName: "moveMapDialog"
     property string projectPath: ""

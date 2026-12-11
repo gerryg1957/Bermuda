@@ -3,6 +3,8 @@ import QtQuick.Controls
 import QtQuick.Layouts
 
 Dialog {
+    leftPadding: 16
+    rightPadding: 16
     id: root
 
     parent: Overlay.overlay

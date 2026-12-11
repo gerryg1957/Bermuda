@@ -36,6 +36,7 @@ fn main() {
             .qml_file("src/qml/DatabaseImportDialog.qml")
             .qml_file("src/qml/DatabaseProgressDialog.qml")
             .qml_file("src/qml/PlayerIdentityDialog.qml")
+            .qml_file("src/qml/OgsImportDialog.qml")
             .qml_file("src/qml/GameList.qml")
             .qml_file("src/qml/GameAnalysisCell.qml")
             .qml_file("src/qml/GoBoard.qml")
@@ -51,6 +52,7 @@ fn main() {
     .file("src/personal_report_model.rs")
     .file("src/horrors_model.rs")
     .file("src/personal_import_model.rs")
+    .file("src/ogs_import_model.rs")
     .file("src/personal_snapshot_model.rs")
     .build();
 }

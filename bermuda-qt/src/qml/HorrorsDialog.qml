@@ -5,6 +5,8 @@ import QtQuick.Layouts
 import org.bermuda.app
 
 Dialog {
+    leftPadding: 16
+    rightPadding: 16
     id: dialog
     title: qsTr("My games · Chamber of Horrors")
     modal: true

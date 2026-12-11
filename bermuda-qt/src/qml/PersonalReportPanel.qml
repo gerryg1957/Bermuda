@@ -107,6 +107,8 @@ Frame {
     }
     PersonalSnapshotsDialog { id: snapshotsDialog }
     Dialog {
+        leftPadding: 16
+        rightPadding: 16
         id: batchProgress
         parent: Overlay.overlay
         anchors.centerIn: parent

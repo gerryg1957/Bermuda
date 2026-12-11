@@ -11,6 +11,7 @@ mod player_identity_model;
 mod personal_report_model;
 mod horrors_model;
 mod personal_import_model;
+mod ogs_import_model;
 mod personal_snapshot_model;
 mod search_result_model;
 use bermuda::Board;

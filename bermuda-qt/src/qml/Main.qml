@@ -114,6 +114,8 @@ ApplicationWindow {
     BermudaApp { id: katagoSetupController }
 
     Dialog {
+        leftPadding: 16
+        rightPadding: 16
         id: katagoSetupDialog
         title: qsTr("Set up KataGo")
         parent: Overlay.overlay
@@ -790,6 +792,8 @@ ApplicationWindow {
         }
         footer: Flow {
             padding: 12
+            leftPadding: katagoSetupDialog.leftPadding
+            rightPadding: katagoSetupDialog.rightPadding
             spacing: 8
             Button {
                 text: qsTr("Test setup")
@@ -965,6 +969,8 @@ ApplicationWindow {
     }
 
     Dialog {
+        leftPadding: 16
+        rightPadding: 16
         id: josekiSearchNotice
         title: qsTr("Joseki search")
         modal: true
@@ -1537,6 +1543,8 @@ ApplicationWindow {
     }
 
     Dialog {
+        leftPadding: 16
+        rightPadding: 16
         id: professionalRecordsHelp
         parent: Overlay.overlay
         anchors.centerIn: parent
@@ -1570,6 +1578,8 @@ ApplicationWindow {
     }
 
     Dialog {
+        leftPadding: 16
+        rightPadding: 16
         id: databaseChooser
         title: qsTr("Switch database")
         modal: true
@@ -1674,6 +1684,8 @@ ApplicationWindow {
   }
 
   Dialog {
+      leftPadding: 16
+      rightPadding: 16
       id: studyOpenError
       property string message: ""
       parent: Overlay.overlay
@@ -1799,6 +1811,18 @@ ApplicationWindow {
       return true
   }
 
+    OgsImportModel {
+        id: ogsImport
+        onBusyChanged: {
+            if (!busy && result_json)
+                gameList.showImportedGames(ogsImportDialog.summary.game_ids || [])
+        }
+    }
+    OgsImportDialog {
+        id: ogsImportDialog
+        model: ogsImport
+        onAnalysisRequested: function(ids) { root.openPersonalReport(ids) }
+    }
     PersonalImportModel {
         id: personalImport
         onBusyChanged: {
@@ -1816,13 +1840,15 @@ ApplicationWindow {
             const paths = []
             for (let i = 0; i < selectedFiles.length; ++i)
                 paths.push(root.localPathFromUrl(selectedFiles[i]))
-            if (!paths.length || personalImport.busy || personalReport.batchBusy) return
+            if (!paths.length || personalImport.busy || ogsImport.busy || personalReport.batchBusy) return
             myGamesImportResult.stopRequested = false
             personalImport.importFiles(JSON.stringify(paths))
             myGamesImportResult.open()
         }
     }
     Dialog {
+        leftPadding: 16
+        rightPadding: 16
         id: myGamesImportResult
         title: personalImport.busy ? qsTr("Adding games…") : qsTr("My games · Import result")
         modal: true
@@ -1917,6 +1943,8 @@ ApplicationWindow {
   }
 
   Dialog {
+      leftPadding: 16
+      rightPadding: 16
       id: studyLibraryDialog
 
       title: qsTr("Study Library")
@@ -2121,6 +2149,8 @@ ApplicationWindow {
 
 
   Dialog {
+      leftPadding: 16
+      rightPadding: 16
       id: studyLibraryDeleteDialog
 
       title: qsTr("Delete saved study?")
@@ -2183,6 +2213,8 @@ ApplicationWindow {
   }
 
     Dialog {
+        leftPadding: 16
+        rightPadding: 16
         id: studyDeleteFeedback
         parent: Overlay.overlay
         anchors.centerIn: parent
@@ -2323,6 +2355,8 @@ ApplicationWindow {
     }
 
     Dialog {
+        leftPadding: 16
+        rightPadding: 16
         id: newGameDialog
 
         title: qsTr("New Game")
@@ -2489,6 +2523,8 @@ ApplicationWindow {
     }
 
     Dialog {
+        leftPadding: 16
+        rightPadding: 16
         id: finishGameDialog
 
         title: qsTr("Finish Game")
@@ -2578,6 +2614,8 @@ ApplicationWindow {
 
 
     Dialog {
+        leftPadding: 16
+        rightPadding: 16
         id: studyLabelDialog
 
         title: qsTr("Board label")
@@ -2618,6 +2656,8 @@ ApplicationWindow {
 
 
     Dialog {
+        leftPadding: 16
+        rightPadding: 16
         id: studyCommentDialog
 
         title: qsTr("Edit SGF comment")
@@ -3780,6 +3820,8 @@ menuBar: MenuBar {
     }
 
     Dialog {
+        leftPadding: 16
+        rightPadding: 16
         id: identifyStudyPlayer
         parent: Overlay.overlay
         anchors.centerIn: parent
@@ -3840,6 +3882,8 @@ menuBar: MenuBar {
     }
 
     Dialog {
+        leftPadding: 16
+        rightPadding: 16
         id: myGamesAddResult
         property string message: ""
         title: qsTr("My games")
@@ -3912,6 +3956,8 @@ menuBar: MenuBar {
     }
 
     Dialog {
+        leftPadding: 16
+        rightPadding: 16
         id: removalErrorDialog
         property string message: ""
         title: qsTr("Could not remove game")
@@ -3928,6 +3974,8 @@ menuBar: MenuBar {
     property bool includeHandicapGames: false
 
     Dialog {
+        leftPadding: 16
+        rightPadding: 16
         id: discardPlayedGameDialog
 
         modal: true
@@ -3959,18 +4007,29 @@ menuBar: MenuBar {
     }
 
     Dialog {
+        leftPadding: 16
+        rightPadding: 16
         id: removeMyGameDialog
+        objectName: "removeMyGameDialog"
         property var gameToRemove: null
 
         modal: true
         anchors.centerIn: parent
         title: qsTr("Remove this game from My Games?")
         standardButtons: Dialog.Ok | Dialog.Cancel
+        width: Math.min(root.width - 32, 480)
+
+        onOpened: {
+            standardButton(Dialog.Ok).text = qsTr("Remove")
+            standardButton(Dialog.Ok).objectName = "confirmMyGameRemoval"
+            standardButton(Dialog.Cancel).objectName = "cancelMyGameRemoval"
+            standardButton(Dialog.Cancel).forceActiveFocus()
+        }
 
         onAccepted: root.removeSelectedMyGame()
 
         contentItem: Label {
-            width: 360
+            objectName: "removeMyGameDescription"
             wrapMode: Text.WordWrap
 
             text: {
@@ -3979,11 +4038,12 @@ menuBar: MenuBar {
                 if (game === null)
                     return ""
 
-                return qsTr(
-                    "Remove %1 — %2 from My games?\n\n"
-                    + "Saved studies and separately saved SGFs will not be affected.")
+                const players = qsTr("%1 — %2")
                     .arg(game.black)
                     .arg(game.white)
+                const date = game.gameDate || ""
+                return players + (date ? "\n" + date : "") + "\n\n"
+                    + qsTr("Saved studies and separately saved SGFs will not be affected.")
             }
         }
     }
@@ -4574,8 +4634,9 @@ menuBar: MenuBar {
             searchResultsHost: root.navigationTrial ? inlinePatternResultsContent : null
             searchSequenceInProgress: boardPane.previousMatchActive
             onLibraryTabRequested: function(index) { root.showBrowserTab(index) }
-            importEnabled: !personalImport.busy && !personalReport.batchBusy
+            importEnabled: !personalImport.busy && !ogsImport.busy && !personalReport.batchBusy
             onAddMyGamesRequested: addMyGamesDialog.open()
+            onAddOgsGamesRequested: ogsImportDialog.openImport()
             onPersonalReportRequested: root.openPersonalReport()
             onManageMyNamesRequested: playerIdentityDialog.openForProject(root.personalProjectPath, true)
             enabled: !root.wholeGameReviewActive
@@ -4636,6 +4697,11 @@ menuBar: MenuBar {
                 if (!gameList.removeSelectedMyGameEnabled)
                     return
                 root.requestMyGameRemoval(gameList.selectedMyGame)
+            }
+
+            onRemoveMyGameRequested: function(game) {
+                if (gameList.showingMyGames && !gameList.searchResultsSelected)
+                    root.requestMyGameRemoval(game)
             }
 
                        onGameSelected: function(game) {

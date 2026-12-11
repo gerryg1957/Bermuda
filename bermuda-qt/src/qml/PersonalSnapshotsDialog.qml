@@ -7,6 +7,8 @@ import QtQuick.Layouts
 import org.bermuda.app
 
 Dialog {
+    leftPadding: 16
+    rightPadding: 16
     id: dialog
     property string projectPath: ""
     readonly property var liveReport: parse(archiveModel.live_json, {})
@@ -88,6 +90,8 @@ Dialog {
         }
     }
     Dialog {
+        leftPadding: 16
+        rightPadding: 16
         id: removal
         property int targetId: -1
         property bool group: false
@@ -104,6 +108,8 @@ Dialog {
         }
     }
     Dialog {
+        leftPadding: 16
+        rightPadding: 16
         id: weeklyConfirmation
         parent: Overlay.overlay
         anchors.centerIn: parent

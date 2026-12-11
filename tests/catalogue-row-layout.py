@@ -87,14 +87,20 @@ Control {
         font = QFont(); font.setPointSize(size)
         app.setFont(font)
         root.setProperty('font', font)
-        for state in ('none', 'partial', 'complete'):
+        for state in ('none', 'partial', 'complete', 'running'):
             root.setProperty('analysisStates', {'42': {'state': state, 'completed': 41, 'total': 265}})
+            root.setProperty('analysisBusy', state == 'running')
+            root.setProperty('activeAnalysisGameId', 42 if state == 'running' else -1)
             QTest.qWait(50)
             controls = [item for item in delegate.findChildren(QQuickItem)
                         if item.isVisible() and item.property('text') is not None]
             assert action.isVisible()
             cell = action.parentItem()
-            for control in [action, delegate.findChild(QQuickItem, 'savedAnalysisMenu')]:
+            arrow = delegate.findChild(QQuickItem, 'savedAnalysisMenu')
+            assert arrow.isVisible() and arrow.property('text') == '▾'
+            assert abs(arrow.x() - action.x() - action.width()) < 0.5, 'The button and arrow must adjoin'
+            assert abs(arrow.height() - action.height()) < 0.5 and arrow.width() >= 28
+            for control in [action, arrow]:
                 if control.isVisible():
                     x = control.mapToItem(cell, 0, 0).x()
                     assert x >= -0.5 and x + control.width() <= cell.width() + 0.5, (size, state, 'analysis control overflows column', x, control.width(), cell.width())
@@ -107,7 +113,7 @@ Control {
         QTest.qWait(50)
         assert not action.isVisible()
         root.setProperty('showingMyGames', True)
-    print('PASS: actual catalogue row contains text/buttons at 10, 14, 20 and 28 pt; pending, partial, complete and professional rows')
+    print('PASS: joined buttons fit at 10, 14, 20 and 28 pt; pending, partial, complete, running and professional rows')
     if os.environ.get('BERMUDA_ROW_CAPTURE'):
         window.grabWindow().save('/tmp/bermuda-catalogue-row.png')
     window.close()
