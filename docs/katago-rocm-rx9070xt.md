@@ -167,6 +167,37 @@ Remaining optional investigation: repeated timings, ROCm thread/batch tuning,
 and independent backend-reference checks when diagnosing numerical concerns.
 Do not infer a general card ranking from the present single-machine results.
 
+## 16 December 2026: ROCm 7.14.1 rebuild accepted
+
+After the Tumbleweed update, the original executable loaded MIOpen but
+reported missing symbol-version information. Rebuilding the same KataGo
+revision with HIP 7.14.60850 and LLVM 23 removed that loader warning.
+For this package set use `miopen-devel` for `miopen/miopen.h` and a fresh
+CMake cache. The device libraries moved to
+`/usr/lib64/rocm/llvm/lib/clang/23/lib/amdgcn/bitcode`.
+
+Both executables used the **updated runtime**. We alternated build order
+over three runs per build and mode, replaying the same 266 positions at
+1,000 requested visits with the network and thread settings above.
+Results are median positions/minute (minimum–maximum).
+
+| Mode | HIP 7.2 build | HIP 7.14 build |
+| --- | ---: | ---: |
+| Sequential | 95.81 (94.75–97.28) | 95.55 (93.32–97.14) |
+| Queued | 110.11 (108.94–113.56) | 112.57 (99.72–113.34) |
+
+All six rebuilt runs completed with ROCm reporting `useFP16 = true`.
+The ranges overlap; the results show no clear speed gain from rebuilding
+and do not isolate the effect of the runtime update. We adopted the rebuild
+for compatibility. The original binary was backed up under
+`~/katago-backups/rocm-7.2-*/` before replacing the executable in place.
+A whole game in Bermuda ran at approximately 110 positions/minute.
+
+Low-priority follow-up: all six rebuilt runs reported an unreadable
+`/usr/share/miopen/db/gfx1201_32.HIP.fdb.txt` and a missing
+`libMIOpenCKGroupedConv_gfx1201.so`. Check package availability if revisiting
+performance. Neither warning explains the slower queued run on its own.
+
 ## Upstream references
 
 - [KataGo v1.18.1 build instructions](https://github.com/lightvector/KataGo/blob/v1.18.1/Compiling.md)
