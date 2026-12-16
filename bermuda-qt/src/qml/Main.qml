@@ -1259,8 +1259,10 @@ ApplicationWindow {
     property int lastReportGameId: -1
     property int lastReportMove: 0
     property string lastReportProject: ""
-    function openPersonalReport(importedIds) {
+    function openPersonalReport(importedIds, fromImport) {
         personalReport.importedIds = importedIds || []
+        personalReport.batchSelectionIds = importedIds || []
+        personalReport.postImportChoices = fromImport === true
         root.wholeGameReviewActive = false
         root.personalReportActive = true
         personalReport.refresh()
@@ -1821,7 +1823,7 @@ ApplicationWindow {
     OgsImportDialog {
         id: ogsImportDialog
         model: ogsImport
-        onAnalysisRequested: function(ids) { root.openPersonalReport(ids) }
+        onAnalysisRequested: function(ids) { root.openPersonalReport(ids, true) }
     }
     PersonalImportModel {
         id: personalImport
@@ -1907,7 +1909,7 @@ ApplicationWindow {
                     text: qsTr("Analysis options…")
                     onClicked: {
                         myGamesImportResult.close()
-                        root.openPersonalReport(myGamesImportResult.importSummary.game_ids)
+                        root.openPersonalReport(myGamesImportResult.importSummary.game_ids, true)
                     }
                 }
                 Button {
@@ -3917,10 +3919,20 @@ menuBar: MenuBar {
         && boardPane.selectedGame.gameSourceId >= 0
 
     function requestMyGameRemoval(game) {
+        if (gameController.whole_game_busy || personalReport.batchBusy)
+            return
         if (game === null || game.gameSourceId === undefined
                 || game.gameSourceId < 0)
             return
+        const coverage = gameList.analysisStates[String(game.gameId)]
+        if (coverage === undefined && !gameList.analysisStatusError.length) {
+            gameList.refreshAnalysisStatus()
+            return
+        }
+        game = Object.assign({}, game, {hasSavedAnalysis: coverage === undefined
+            ? true : coverage.completed > 0 || coverage.state === "partial" || coverage.state === "complete"})
         removeMyGameDialog.gameToRemove = game
+        removeAnalysisCheck.checked = game.hasSavedAnalysis === true
         removeMyGameDialog.open()
     }
 
@@ -3937,7 +3949,8 @@ menuBar: MenuBar {
                 || game.gameSourceId < 0)
             return false
 
-        if (collectionManagementController.removeGameFromMyGames(game.gameSourceId)) {
+        if (collectionManagementController.removeGameFromMyGames(
+                    game.gameSourceId, removeAnalysisCheck.checked)) {
             // Preserve any open Study copy, but stop offering removal twice.
             boardPane.selectedGame = root.removedGameReference(
                 boardPane.selectedGame, game.gameSourceId)
@@ -3946,11 +3959,14 @@ menuBar: MenuBar {
                     root.parkedWorkspaceUi.selectedGame, game.gameSourceId)
             }
             gameList.reloadMyGamesProject()
+            personalReport.refresh()
             root.showBrowserTab(1)
             return true
         }
 
         removalErrorDialog.message = collectionManagementController.error_message
+        gameList.reloadMyGamesProject()
+        personalReport.refresh()
         removalErrorDialog.open()
         return false
     }
@@ -4028,22 +4044,31 @@ menuBar: MenuBar {
 
         onAccepted: root.removeSelectedMyGame()
 
-        contentItem: Label {
-            objectName: "removeMyGameDescription"
-            wrapMode: Text.WordWrap
-
-            text: {
-                const game = removeMyGameDialog.gameToRemove
-
-                if (game === null)
-                    return ""
-
-                const players = qsTr("%1 — %2")
-                    .arg(game.black)
-                    .arg(game.white)
-                const date = game.gameDate || ""
-                return players + (date ? "\n" + date : "") + "\n\n"
-                    + qsTr("Saved studies and separately saved SGFs will not be affected.")
+        contentItem: ColumnLayout {
+            spacing: 8
+            Label {
+                objectName: "removeMyGameDescription"
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                text: {
+                    const game = removeMyGameDialog.gameToRemove
+                    if (game === null) return ""
+                    const players = qsTr("%1 — %2").arg(game.black).arg(game.white)
+                    const date = game.gameDate || ""
+                    return players + (date ? "\n" + date : "")
+                }
+            }
+            CheckBox {
+                id: removeAnalysisCheck
+                objectName: "deleteSavedAnalysisCheck"
+                visible: removeMyGameDialog.gameToRemove
+                    && removeMyGameDialog.gameToRemove.hasSavedAnalysis === true
+                text: qsTr("Also delete saved analysis")
+            }
+            Label {
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                text: qsTr("Shared analysis is kept when another My Games game depends on it. Saved studies, annotations and original SGF files are kept.")
             }
         }
     }
@@ -4690,7 +4715,10 @@ menuBar: MenuBar {
             removeSelectedMyGameEnabled:
                 gameList.showingMyGames
                 && !gameList.searchResultsSelected
+                && !gameList.analysisBusy
                 && gameList.selectedMyGame !== null
+                && (gameList.analysisStates[String(gameList.selectedMyGame.gameId)] !== undefined
+                    || gameList.analysisStatusError.length > 0)
                 && gameList.selectedMyGame.gameSourceId >= 0
 
             onRemoveSelectedMyGameRequested: {

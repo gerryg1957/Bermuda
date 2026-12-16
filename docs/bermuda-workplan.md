@@ -2,9 +2,41 @@
 
 **Status:** Canonical project-wide work plan.
 
-**Last updated:** 11 December 2026.
+**Last updated:** 16 December 2026.
 
 ## Latest workflow update
+
+16 December 2026: each newly created saved KataGo run now records Bermuda's
+canonical game hash and whole-game/focused-position scope. GUI review runs also
+retain catalogue, Study Library and original SGF references where available;
+Report Card batch jobs retain their project/game reference. This extends the
+existing JSON run header without a database migration. Legacy headers still
+load with unknown provenance, and ambiguous historical runs are not backfilled.
+Tests cover canonical identity, creation/reopen, legacy decoding and batch
+references. Report HTML inspection found its embedded percent-encoded analysis
+downloads account for nearly all exported HTML size; storage changes remain a
+separate decision.
+
+16 December 2026: after either local SGF or OGS import, Analysis options offers
+the full identified pending/partial My Games set, independent of the Report
+Card's recent-game limit, plus a this-import selection when it differs. Both
+choices deduplicate canonical games and omit completed runs. Existing analysis
+settings and explicit start remain in the Report Card; a saved paused queue is
+preserved and Resume remains separate. Regression coverage checks successive
+imports and games older than the recent-game limit.
+
+16 December 2026: My Games removal can also delete saved whole-game KataGo
+analysis. The confirmation offers this only when saved positions exist and
+checks it by default. Deletion matches complete position history across every
+analysis setting and keeps runs shared by another retained game; focused
+position analysis, saved studies, annotations and original SGFs remain intact.
+Removing a game drops its matching job from a paused batch when no retained
+game depends on that history; active analysis prevents removal. The report and
+catalogue status refresh afterwards.
+Disposable regressions cover shared-source retention, deletion and fresh
+analysis after reimport, preserved analysis when unchecked, and paused-queue
+recovery. The offscreen Qt test needs PySide6, which is unavailable in this
+build environment.
 
 9 December 2026 close-out: Gerry accepted the analysis workflow and UI polish,
 including catalogue density, decision columns, graph marker labels and concise
@@ -718,6 +750,17 @@ harvesting” are open ideas, not agreed features.
 ## Parallel maintenance
 
 These activities do not need their own major stage.
+
+### TODO: repeated imports in My Games (awaiting reproduction)
+
+A game downloaded again at a different time reportedly appeared twice in
+My Games, apparently sharing saved analysis. A repeat attempt did not reproduce
+this. The import route and cause are unknown.
+
+If it recurs, retain both rows and the available SGFs. Record the import routes
+and what Bermuda reported. Compare source locators, canonical IDs and analysis
+references read-only before proposing a fix. Identical moves alone are not
+enough to establish that two records represent the same played game.
 
 ### Planned: consolidate local files and installation paths
 

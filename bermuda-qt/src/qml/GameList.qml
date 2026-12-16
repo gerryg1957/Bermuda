@@ -32,6 +32,7 @@ Kirigami.AbstractCard {
         try { return JSON.parse(myGamesGameModel.analysis_status_json || "{}") }
         catch (error) { return ({}) }
     }
+    readonly property string analysisStatusError: myGamesGameModel.analysis_error
     function refreshAnalysisStatus() {
         if (visible && libraryNavigation && showingMyGames && myGamesProjectLoaded)
             myGamesGameModel.refreshAnalysis()
@@ -2510,6 +2511,11 @@ Kirigami.AbstractCard {
                         result: result,
                         eventName: event,
                         komi: rowDelegate.komi,
+                        hasSavedAnalysis: root.analysisStates[String(gameId)]
+                            ? (root.analysisStates[String(gameId)].completed > 0
+                                || root.analysisStates[String(gameId)].state === "partial"
+                                || root.analysisStates[String(gameId)].state === "complete")
+                            : root.analysisStatusError.length > 0,
                         fromSearchResults: false
                     }
                 }
@@ -2575,6 +2581,8 @@ Kirigami.AbstractCard {
                         Layout.rightMargin: 4
                         active: root.analysisBusy && root.activeAnalysisGameId === rowDelegate.gameId
                         analysisBusy: root.analysisBusy
+                        analysisStatusKnown: root.analysisStates[String(rowDelegate.gameId)] !== undefined
+                            || root.analysisStatusError.length > 0
                         coverage: active && root.activeAnalysisReport.total
                             ? root.activeAnalysisReport : root.analysisStates[String(rowDelegate.gameId)] || null
                         errorText: myGamesGameModel.analysis_error

@@ -161,7 +161,8 @@ mod ffi {
 
         #[qinvokable]
         #[cxx_name = "removeGameFromMyGames"]
-        fn remove_game_from_my_games(self: Pin<&mut BermudaApp>, game_source_id: i64) -> bool;
+        fn remove_game_from_my_games(self: Pin<&mut BermudaApp>, game_source_id: i64,
+            delete_analysis: bool) -> bool;
 
         #[qinvokable]
         #[cxx_name = "newPosition"]
@@ -491,6 +492,7 @@ impl StudyDocumentState {
 #[derive(Debug, Clone)]
 struct LoadedDocument {
     description: String,
+    original_sgf_path: Option<String>,
     positions: Vec<PositionState>,
     source_comments: Vec<String>,
     study_tree: Option<StudyTree>,
@@ -503,6 +505,25 @@ struct LoadedDocument {
     white_player: Option<String>,
     komi: Option<f32>,
     played_source_locator: Option<String>,
+}
+
+fn analysis_origin_for_document(document: &LoadedDocument) -> bermuda::game_analysis::AnalysisOrigin {
+    use bermuda::game_analysis::{AnalysisOrigin, CatalogueReference};
+    let mut origin = AnalysisOrigin::default();
+    match &document.study.metadata.origin {
+        StudyOrigin::ProjectGame { project_path, game_id } => {
+            origin.catalogue = Some(CatalogueReference {
+                project_path: project_path.clone(),
+                game_id: *game_id,
+            });
+        }
+        StudyOrigin::ExternalSgf { .. } => {}
+        StudyOrigin::Detached { .. } => {}
+    }
+    origin.study_path = document.study.library_path.as_ref()
+        .map(|path| path.to_string_lossy().into_owned());
+    origin.original_sgf_path = document.original_sgf_path.clone();
+    origin
 }
 
 #[derive(Debug, Clone)]
@@ -1611,7 +1632,8 @@ impl ffi::BermudaApp {
         true
     }
 
-    fn remove_game_from_my_games(mut self: Pin<&mut Self>, game_source_id: i64) -> bool {
+    fn remove_game_from_my_games(mut self: Pin<&mut Self>, game_source_id: i64,
+        delete_analysis: bool) -> bool {
         self.as_mut().set_error_message(QString::default());
 
         let result = (|| -> Result<(), String> {
@@ -1621,13 +1643,13 @@ impl ffi::BermudaApp {
                 .open(&root)
                 .map_err(|error| format!("opening My Games at {}: {error}", root.display()))?;
 
-            let mut store = project
-                .game_store()
-                .map_err(|error| format!("opening My Games game store: {error}"))?;
-
-            store.remove_source(game_source_id).map_err(|error| {
-                format!("removing game occurrence {game_source_id} from My Games: {error}")
-            })
+            let analysis_path = if delete_analysis {
+                Some(katago_working_directory().map_err(|error| error.to_string())?
+                    .join("game-analysis.sqlite3"))
+            } else { None };
+            bermuda::personal_game_removal::remove(
+                &project, game_source_id, analysis_path.as_deref(), delete_analysis)
+                .map_err(|error| format!("removing game from My Games: {error}"))
         })();
 
         match result {
@@ -3074,9 +3096,11 @@ impl ffi::BermudaApp {
             let request = AnalysisRequest { id: String::new(), board_size: position.board_size,
                 rules, komi, initial_stones: position.initial_stones.clone(), initial_player: position.initial_player,
                 moves: position.moves.clone(), max_visits: visits as u64 };
-            Ok((request, doc.description.clone(), position, configuration, working.join("game-analysis.sqlite3")))
+            let origin = analysis_origin_for_document(doc);
+            Ok((request, doc.description.clone(), position, configuration, origin,
+                working.join("game-analysis.sqlite3")))
         })();
-        let (request, title, position, configuration, path) = match input {
+        let (request, title, position, configuration, origin, path) = match input {
             Ok(input) => input,
             Err(error) => { self.as_mut().set_whole_game_status(QString::from(error)); return false; }
         };
@@ -3103,7 +3127,10 @@ impl ffi::BermudaApp {
             let result = (|| -> anyhow::Result<_> {
                 // A remote engine is started to identify the run, then analyses it.
                 let mut waiting = |status: &str| show_engine_wait(&qt_thread, &stop, status);
-                let (run, engine) = bermuda::game_analysis::identify_run(request, title, &configuration, &stop, focus_turn, &mut waiting)?;
+                let (mut run, engine) = bermuda::game_analysis::identify_run(request, title, &configuration, &stop, focus_turn, &mut waiting)?;
+                run.provenance.origin.catalogue = origin.catalogue;
+                run.provenance.origin.study_path = origin.study_path;
+                run.provenance.origin.original_sgf_path = origin.original_sgf_path;
                 if previous_run.as_ref().is_some_and(|id| id != &run.run_id) {
                     let _ = qt_thread.queue(|mut app| {
                         app.as_mut().set_whole_game_notice(QString::from("This engine or these settings use a different analysis. Your earlier results are still saved."));
@@ -5456,6 +5483,8 @@ fn load_game_document(project_path: &str, game_id: i64) -> Result<LoadedDocument
     let game = catalogue.get(game_id).map_err(|error| error.to_string())?;
 
     let store = project.game_store().map_err(|error| error.to_string())?;
+    let original_sgf_path = store.original_sgf_path(game_id).map_err(|error| error.to_string())?
+        .map(|path| path.to_string_lossy().into_owned());
 
     let mut record = store.load(game_id).map_err(|error| error.to_string())?;
     record.metadata.black_player = game.black_player.clone();
@@ -5476,6 +5505,7 @@ fn load_game_document(project_path: &str, game_id: i64) -> Result<LoadedDocument
 
     Ok(LoadedDocument {
         description: format!("game {game_id}"),
+        original_sgf_path,
         positions,
         source_comments: Vec::new(),
         study_tree: Some(study_tree),
@@ -5506,6 +5536,12 @@ fn load_sgf_document(sgf_path: &str) -> Result<LoadedDocument, String> {
         parse_collection(&bytes).map_err(|error| format!("parsing {}: {error}", path.display()))?;
 
     let study = study_document_state_from_collection(&collection, path)?;
+    let original_sgf_path = match &study.metadata.origin {
+        StudyOrigin::ExternalSgf { path } => Some(path.clone()),
+        StudyOrigin::Detached { .. } if study.library_path.is_none() =>
+            Some(path.to_string_lossy().into_owned()),
+        StudyOrigin::ProjectGame { .. } | StudyOrigin::Detached { .. } => None,
+    };
 
     let source_comments = main_variation_comments(&collection);
 
@@ -5537,6 +5573,7 @@ fn load_sgf_document(sgf_path: &str) -> Result<LoadedDocument, String> {
 
     Ok(LoadedDocument {
         description: format!("SGF {}", path.display()),
+        original_sgf_path,
         positions,
         source_comments,
         study_tree: Some(study_tree),
@@ -5572,6 +5609,7 @@ fn new_position_document(board_size: i32) -> Result<LoadedDocument, String> {
 
     Ok(LoadedDocument {
         description: "untitled position".to_owned(),
+        original_sgf_path: None,
         positions: vec![editable_position_state(board)],
         source_comments: Vec::new(),
         study_tree: None,
@@ -5602,6 +5640,7 @@ fn new_game_document(
 
     Ok(LoadedDocument {
         description: "untitled game".to_owned(),
+        original_sgf_path: None,
         positions: vec![editable_position_state(board)],
         source_comments: Vec::new(),
         study_tree: None,
@@ -6334,6 +6373,30 @@ mod played_game_record_tests {
                 variation_path: vec![], sequence_index: index,
             }, index as i32);
         }
+    }
+
+    #[test]
+    fn analysis_origin_keeps_catalogue_study_and_original_sgf_references() {
+        let temp = tempfile::tempdir().unwrap();
+        let project = ProjectManager::new().create("Source", temp.path().join("project")).unwrap();
+        let collection = parse_collection(b"(;SZ[19]PB[Black]PW[White];B[dd];W[pp])").unwrap();
+        let record = extract_main_variation(&collection).unwrap();
+        let locator = bermuda::canonical_hash_hex(&record).unwrap();
+        let id = import_personal_record(&project, "Test source", "1", &locator, &record).unwrap();
+        let mut catalogue_document = load_game_document(project.root().to_str().unwrap(), id).unwrap();
+        catalogue_document.study.library_path = Some(temp.path().join("saved-study.sgf"));
+        let catalogue_origin = analysis_origin_for_document(&catalogue_document);
+        assert_eq!(catalogue_origin.catalogue.as_ref().unwrap().project_path, project.root().to_string_lossy());
+        assert_eq!(catalogue_origin.catalogue.as_ref().unwrap().game_id, id);
+        assert_eq!(catalogue_origin.study_path.as_deref(), Some(temp.path().join("saved-study.sgf").to_str().unwrap()));
+
+        let sgf_path = temp.path().join("original.sgf");
+        fs::write(&sgf_path, "(;SZ[19]PB[Black]PW[White];B[dd];W[pp])").unwrap();
+        let mut external_document = load_sgf_document(sgf_path.to_str().unwrap()).unwrap();
+        external_document.study.library_path = Some(temp.path().join("library-copy.sgf"));
+        let external_origin = analysis_origin_for_document(&external_document);
+        assert_eq!(external_origin.original_sgf_path.as_deref(), Some(sgf_path.to_str().unwrap()));
+        assert_eq!(external_origin.study_path.as_deref(), Some(temp.path().join("library-copy.sgf").to_str().unwrap()));
     }
 
     #[test]

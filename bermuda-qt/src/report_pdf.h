@@ -1,4 +1,6 @@
 #pragma once
+#ifndef BERMUDA_REPORT_PDF_H
+#define BERMUDA_REPORT_PDF_H
 #include <QtCore/QJsonArray>
 #include <QtCore/QJsonDocument>
 #include <QtCore/QJsonObject>
@@ -201,3 +203,4 @@ inline QString save_report_pdf(const QString &json, const QString &filename) {
     return {};
 }
 }
+#endif // BERMUDA_REPORT_PDF_H

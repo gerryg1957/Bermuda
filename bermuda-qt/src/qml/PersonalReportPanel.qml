@@ -9,6 +9,8 @@ Frame {
     padding: 16
     property string projectPath: ""
     property var importedIds: []
+    property bool postImportChoices: false
+    property var batchSelectionIds: importedIds
     property string executable: ""
     property string network: ""
     property string configuration: ""
@@ -42,6 +44,22 @@ Frame {
     property var queue: {
         try { return JSON.parse(reportModel.queue_json || "{}") }
         catch (error) { return ({}) }
+    }
+    readonly property var allPendingIds: report.all_pending_ids || []
+    readonly property var importedPendingIds: report.selected_pending_ids || []
+    readonly property var batchOutstandingIds: batchSelectionIds.length
+        ? allPendingIds.filter(function(id) { return batchSelectionIds.indexOf(id) >= 0 })
+        : importedPendingIds
+    readonly property bool importSelectionDiffers: {
+        if (!postImportChoices) return false
+        if (allPendingIds.length !== importedPendingIds.length) return true
+        return allPendingIds.some(function(id) { return importedPendingIds.indexOf(id) < 0 })
+    }
+    function sameSelection(left, right) {
+        return left.length === right.length && left.every(function(id) { return right.indexOf(id) >= 0 })
+    }
+    function chooseImportSelection(ids) {
+        batchSelectionIds = ids.slice()
     }
     signal batchRequested(bool resume)
     function startBatch(resume) {
@@ -102,6 +120,7 @@ Frame {
         id: reportModel
         recent_game_limit: reportPreferences.gameLimit
         selected_ids_json: JSON.stringify(panel.importedIds)
+        batch_selection_ids_json: JSON.stringify(panel.batchSelectionIds)
         onBatch_busyChanged: if (!batch_busy) panel.refresh()
         onLoadingChanged: if (!loading && !error_message.length) Qt.callLater(function() { if (!reportModel.loading && !reportModel.error_message.length) panel.reportReady() })
     }
@@ -190,20 +209,38 @@ Frame {
             Layout.fillWidth: true
             spacing: 8
             Label { text: qsTr("Analysis"); font.bold: true }
+            Flow {
+                visible: panel.postImportChoices && !reportModel.loading && panel.importedIds.length > 0
+                Layout.fillWidth: true; spacing: 8
+                Button {
+                    highlighted: panel.sameSelection(panel.batchSelectionIds, panel.allPendingIds)
+                    text: qsTr("Analyse all pending games (%1)").arg(panel.allPendingIds.length)
+                    enabled: panel.allPendingIds.length > 0 && !panel.batchBusy
+                    onClicked: panel.chooseImportSelection(panel.allPendingIds)
+                }
+                Button {
+                    visible: panel.importSelectionDiffers && panel.importedPendingIds.length > 0
+                    highlighted: panel.sameSelection(panel.batchSelectionIds, panel.importedPendingIds)
+                    text: qsTr("This import only (%1)").arg(panel.importedPendingIds.length)
+                    enabled: panel.importedPendingIds.length > 0 && !panel.batchBusy
+                    onClicked: panel.chooseImportSelection(panel.importedPendingIds)
+                }
+            }
             Label {
-                visible: panel.importedIds.length > 0
+                visible: panel.queue.remaining > 0
                 Layout.fillWidth: true; wrapMode: Text.Wrap
-                text: panel.queue.remaining > 0
-                    ? qsTr("An existing queue is saved. Resume finishes that queue, not this import. To analyse this import instead, clear the paused queue below; saved results are kept.")
-                    : qsTr("This batch includes only pending or partial games from this import. Completed games are skipped. Check the settings before starting.")
+                text: qsTr("An existing queue is saved. Resume finishes that queue, not this import. To analyse this import instead, clear the paused queue below; saved results are kept.")
             }
             Flow {
                 Layout.fillWidth: true
                 spacing: 8
                 Button {
-                    text: panel.queue.remaining > 0 ? qsTr("Resume batch (%1 games left)").arg(panel.queue.remaining) : panel.importedIds.length ? qsTr("Analyse imported games") : qsTr("Analyse pending games")
+                    text: panel.queue.remaining > 0 ? qsTr("Resume batch (%1 games left)").arg(panel.queue.remaining)
+                        : panel.postImportChoices ? qsTr("Start analysis (%1 games)").arg(panel.batchOutstandingIds.length)
+                        : panel.batchSelectionIds.length ? qsTr("Start analysis (%1 games)").arg(panel.batchOutstandingIds.length)
+                        : panel.importedIds.length ? qsTr("Analyse imported games") : qsTr("Analyse pending games")
                     visible: !panel.batchBusy
-                    enabled: !reportModel.loading && (panel.queue.remaining > 0 || (panel.report.pending || []).length + (panel.report.partial || 0) > 0)
+                    enabled: !reportModel.loading && (panel.queue.remaining > 0 || (panel.postImportChoices ? panel.batchOutstandingIds.length > 0 : (panel.batchOutstandingIds.length > 0 || (panel.report.pending || []).length + (panel.report.partial || 0) > 0)))
                     onClicked: panel.batchRequested(panel.queue.remaining > 0)
                 }
                 Button {
@@ -316,8 +353,16 @@ Frame {
                     visible: panel.report.selected !== undefined
                     Layout.fillWidth: true
                     Label {
-                        text: qsTr("%1 complete · %2 partial · %3 awaiting analysis")
-                            .arg(panel.report.complete || 0).arg(panel.report.partial || 0).arg((panel.report.pending || []).length)
+                        text: {
+                            const counts = []
+                            const complete = panel.report.complete || 0
+                            const partial = panel.report.partial || 0
+                            const pending = (panel.report.pending || []).length
+                            if (complete) counts.push(qsTr("%1 complete").arg(complete))
+                            if (partial) counts.push(qsTr("%1 partial").arg(partial))
+                            if (pending) counts.push(qsTr("%1 awaiting analysis").arg(pending))
+                            return counts.join(" · ")
+                        }
                         font.bold: true; wrapMode: Text.Wrap; Layout.fillWidth: true
                     }
                     ProgressBar { Layout.fillWidth: true; from: 0; to: Math.max(1, panel.report.selected || 0); value: panel.report.complete || 0 }

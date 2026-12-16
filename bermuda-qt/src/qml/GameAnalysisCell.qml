@@ -7,6 +7,7 @@ RowLayout {
     property var coverage: null
     property bool active: false
     property bool analysisBusy: false
+    property bool analysisStatusKnown: false
     property string errorText: ""
     property bool canRemove: false
     property string gameLabel: ""
@@ -92,7 +93,7 @@ RowLayout {
                 text: qsTr("Remove from My games…")
                 visible: cell.canRemove
                 height: visible ? implicitHeight : 0
-                enabled: !cell.analysisBusy
+                enabled: !cell.analysisBusy && cell.analysisStatusKnown
                 onTriggered: cell.removalRequested()
             }
         }

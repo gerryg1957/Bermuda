@@ -37,12 +37,45 @@ impl GameStore {
         load_game_record(&self.connection, &self.database_root, game_id)
     }
 
+    /// Returns a still-present source SGF only when its parsed canonical game
+    /// identity matches this catalogue entry. Other source locators may be
+    /// opaque IDs or stale paths and are deliberately not reported as files.
+    pub fn original_sgf_path(&self, game_id: i64) -> Result<Option<PathBuf>> {
+        let expected: Vec<u8> = self.connection.query_row(
+            "SELECT canonical_hash FROM games WHERE id=?1", [game_id], |row| row.get(0))?;
+        let mut query = self.connection.prepare(
+            "SELECT original_path FROM game_sources WHERE game_id=?1 ORDER BY id")?;
+        let paths = query.query_map([game_id], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for locator in paths {
+            let path = PathBuf::from(locator);
+            if !path.is_file() { continue; }
+            let Ok(bytes) = fs::read(&path) else { continue; };
+            let Ok(collection) = crate::parse_collection(&bytes) else { continue; };
+            let Ok(record) = crate::extract_main_variation(&collection) else { continue; };
+            if crate::canonical_hash(&record).is_ok_and(|hash| hash.as_slice() == expected.as_slice()) {
+                return Ok(Some(path));
+            }
+        }
+        Ok(None)
+    }
+
     pub fn positions(&self, game_id: i64) -> Result<Vec<PositionState>> {
         load_positions(&self.connection, &self.database_root, game_id)
     }
 
     pub fn position_at(&self, game_id: i64, move_number: usize) -> Result<PositionState> {
         load_position_at(&self.connection, &self.database_root, game_id, move_number)
+    }
+
+    pub fn game_ids(&self) -> Result<Vec<i64>> {
+        let mut statement = self.connection.prepare("SELECT id FROM games ORDER BY id")?;
+        Ok(statement.query_map([], |row| row.get(0))?.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn game_id_for_source(&self, game_source_id: i64) -> Result<i64> {
+        self.connection.query_row("SELECT game_id FROM game_sources WHERE id=?1", [game_source_id], |row| row.get(0))
+            .map_err(Into::into)
     }
 
     /// Removes a game and all of its managed catalogue/index records.
@@ -319,6 +352,21 @@ mod tests {
             setup: Vec::new(),
             moves: Vec::new(),
         }
+    }
+
+    #[test]
+    fn original_sgf_path_is_returned_only_for_a_matching_catalogue_source() -> Result<()> {
+        let (temporary, project) = create_test_project();
+        let path = temporary.path().join("source.sgf");
+        fs::write(&path, "(;SZ[19]PB[A]PW[B];B[aa];W[bb])")?;
+        let game_id = match project.importer()?.import_file("Files", "1", &path)? {
+            crate::importer::ImportOutcome::Imported { game_id, .. } => game_id,
+            _ => anyhow::bail!("expected a new imported game"),
+        };
+        assert_eq!(project.game_store()?.original_sgf_path(game_id)?, Some(path.clone()));
+        fs::write(&path, "(;SZ[19]PB[A]PW[B];B[cc];W[dd])")?;
+        assert_eq!(project.game_store()?.original_sgf_path(game_id)?, None);
+        Ok(())
     }
 
     fn write_test_move_file(database_root: &Path, relative_path: &str, record: &GameRecord) {

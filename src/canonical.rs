@@ -1,4 +1,6 @@
-use crate::{Board, Colour, GameRecord, SetupStone};
+use crate::{
+    AnalysisRequest, AnalysisVertex, Board, Colour, GameRecord, Metadata, Move, SetupStone,
+};
 use anyhow::{Context, Result};
 use sha2::{Digest, Sha256};
 
@@ -46,6 +48,82 @@ pub fn canonical_hash_hex(record: &GameRecord) -> Result<String> {
         write!(&mut text, "{byte:02x}").expect("writing to String cannot fail");
     }
 
+    Ok(text)
+}
+
+/// Computes the existing canonical game identity from a saved KataGo request.
+/// Analysis points use a bottom-up Y axis; game records use the stored
+/// top-down row numbering, so convert through the established mapping here.
+pub fn canonical_hash_for_analysis(request: &AnalysisRequest) -> Result<[u8; 32]> {
+    let size = u16::from(request.board_size);
+    anyhow::ensure!(
+        (1..=19).contains(&request.board_size),
+        "unsupported board size {}",
+        request.board_size
+    );
+    let setup = request
+        .initial_stones
+        .iter()
+        .map(|stone| {
+            anyhow::ensure!(
+                stone.point.x < request.board_size && stone.point.y < request.board_size,
+                "analysis setup stone lies outside the board"
+            );
+            let point =
+                u16::from(request.board_size - 1 - stone.point.y) * size + u16::from(stone.point.x);
+            Ok(SetupStone::Add {
+                colour: stone.colour,
+                point,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let moves = request
+        .moves
+        .iter()
+        .map(|mv| match mv.vertex {
+            AnalysisVertex::Point(point) => {
+                anyhow::ensure!(
+                    point.x < request.board_size && point.y < request.board_size,
+                    "analysis move lies outside the board"
+                );
+                Ok(Move {
+                    colour: mv.colour,
+                    point: Some(
+                        u16::from(request.board_size - 1 - point.y) * size + u16::from(point.x),
+                    ),
+                })
+            }
+            AnalysisVertex::Pass => Ok(Move {
+                colour: mv.colour,
+                point: None,
+            }),
+        })
+        .collect::<Result<Vec<_>>>()?;
+    canonical_hash(&GameRecord {
+        board_size: request.board_size,
+        metadata: Metadata {
+            black_rank: None,
+            white_rank: None,
+            black_player: None,
+            white_player: None,
+            date: None,
+            event: None,
+            result: None,
+            komi: None,
+            handicap: None,
+        },
+        setup,
+        moves,
+    })
+}
+
+pub fn canonical_hash_hex_for_analysis(request: &AnalysisRequest) -> Result<String> {
+    let hash = canonical_hash_for_analysis(request)?;
+    let mut text = String::with_capacity(hash.len() * 2);
+    for byte in hash {
+        use std::fmt::Write;
+        write!(text, "{byte:02x}").expect("writing to String cannot fail");
+    }
     Ok(text)
 }
 
@@ -173,6 +251,27 @@ mod tests {
         assert_eq!(
             canonical_hash(&first).unwrap(),
             canonical_hash(&second).unwrap()
+        );
+    }
+
+    #[test]
+    fn analysis_request_uses_the_existing_canonical_game_identity() {
+        let record = record("(;FF[4]GM[1]SZ[9]AB[aa]AW[bc]PL[W];W[cc];B[];W[dd])");
+        let states = crate::replay_positions(&record).unwrap();
+        let position = crate::analysis_position_from_states(&states, states.len() - 1).unwrap();
+        let request = AnalysisRequest {
+            id: String::new(),
+            board_size: position.board_size,
+            rules: "japanese".into(),
+            komi: 6.5,
+            initial_stones: position.initial_stones,
+            initial_player: position.initial_player,
+            moves: position.moves,
+            max_visits: 100,
+        };
+        assert_eq!(
+            canonical_hash(&record).unwrap(),
+            canonical_hash_for_analysis(&request).unwrap()
         );
     }
 

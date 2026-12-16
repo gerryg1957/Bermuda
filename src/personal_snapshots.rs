@@ -553,6 +553,10 @@ mod tests {
         let bytes = std::fs::read(&path)?;
         let old_group = store.create_group(&project, "Old", &[id])?;
         let old = store.capture(old_group, "Old report", &path)?;
+        let frozen_origin = store.snapshot(old)?.runs[0].as_ref().unwrap().provenance.origin.clone();
+        let expected_hash = crate::canonical_hash_hex_for_analysis(&run.request)?;
+        assert_eq!(frozen_origin.canonical_game_hash.as_deref(), Some(expected_hash.as_str()));
+        assert!(frozen_origin.scope.is_some());
         let plan = store.preview_weekly(&project, "2026-10-29", false)?;
         assert_eq!(plan["periods"].as_array().unwrap().len(), 4);
         assert_eq!(plan["periods"][0]["games"], 2);

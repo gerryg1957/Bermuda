@@ -13,6 +13,7 @@ mod ffi {
         #[qml_element]
         #[qproperty(i32, recent_game_limit)]
         #[qproperty(QString, selected_ids_json)]
+        #[qproperty(QString, batch_selection_ids_json)]
         #[qproperty(QString, report_json)]
         #[qproperty(QString, error_message)]
         #[qproperty(bool, loading)]
@@ -47,6 +48,7 @@ mod ffi {
 pub struct PersonalReportModelRust {
     recent_game_limit: i32,
     selected_ids_json: QString,
+    batch_selection_ids_json: QString,
     report_json: QString,
     error_message: QString,
     loading: bool,
@@ -78,7 +80,12 @@ impl ffi::PersonalReportModel {
                 let analysis = crate::app::katago_working_directory().map_err(anyhow::Error::msg)?
                     .join("game-analysis.sqlite3");
                 let selected: Vec<i64> = serde_json::from_str(if selected_text.is_empty() { "[]" } else { &selected_text })?;
-                Ok((bermuda::personal_report::build_selected_with_limit(&project, &analysis, &selected, limit)?, bermuda::personal_batch::summary(&project)?))
+                let mut report = bermuda::personal_report::build_selected_with_limit(&project, &analysis, &selected, limit)?;
+                let selected_pending = bermuda::personal_report::outstanding_ids_in_report(&report);
+                let all_pending = bermuda::personal_report::outstanding_game_ids(&project, &analysis, &[], 0)?;
+                report["selected_pending_ids"] = serde_json::json!(selected_pending);
+                report["all_pending_ids"] = serde_json::json!(all_pending);
+                Ok((report, bermuda::personal_batch::summary(&project)?))
             })();
             let _ = thread.queue(move |mut model| {
                 if model.rust().selected_ids_json.to_string() != requested_selection
@@ -148,7 +155,7 @@ impl ffi::PersonalReportModel {
         };
         let path = project_path.to_string();
         let limit = self.rust().recent_game_limit.max(0) as usize;
-        let selected_text = self.rust().selected_ids_json.to_string();
+        let selected_text = self.rust().batch_selection_ids_json.to_string();
         let rules = rules.to_string();
         let stop = Arc::new(AtomicBool::new(false));
         self.as_mut().rust_mut().stop = Some(Arc::clone(&stop));

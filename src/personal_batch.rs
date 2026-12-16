@@ -39,6 +39,31 @@ pub fn clear(project: &Project) -> Result<()> {
     Ok(())
 }
 
+/// Remove a deleted game's queued work without disturbing other saved jobs.
+/// This also applies when analysis is being preserved: a paused queue must not
+/// later analyse a game that is no longer in My games.
+pub fn remove_game(project: &Project, position: &crate::katago::AnalysisPosition) -> Result<()> {
+    let Some(mut batch) = load(project)? else { return Ok(()); };
+    let matches = |job: &GameAnalysis| job.focus_turn.is_none()
+        && job.request.board_size == position.board_size
+        && job.request.initial_player == position.initial_player
+        && job.request.initial_stones == position.initial_stones
+        && job.request.moves == position.moves;
+    let old_completed = batch.completed;
+    let mut completed = 0;
+    let mut jobs = Vec::with_capacity(batch.jobs.len());
+    for (index, job) in batch.jobs.into_iter().enumerate() {
+        if !matches(&job) {
+            if index < old_completed { completed += 1; }
+            jobs.push(job);
+        }
+    }
+    if jobs.len() == old_completed && completed == old_completed { return Ok(()); }
+    batch.jobs = jobs;
+    batch.completed = completed;
+    if batch.jobs.is_empty() { clear(project) } else { save(project, &batch) }
+}
+
 pub fn summary(project: &Project) -> Result<Value> {
     Ok(match load(project)? {
         Some(batch) if batch.completed < batch.jobs.len() => {
@@ -86,14 +111,21 @@ pub fn create_selected_with_limit(project: &Project, analysis: &Path, config: &K
         let id = entry["game_id"].as_i64().context("Invalid report game")?;
         let states = store.positions(id)?;
         let position = analysis_position_from_states(&states, states.len().saturating_sub(1))?;
+        let original_sgf_path = store.original_sgf_path(id)?
+            .map(|path| path.to_string_lossy().into_owned());
         let game = catalogue.get(id)?;
         let request = AnalysisRequest { id: String::new(), board_size: position.board_size,
             rules: rules.into(), komi: game.komi.map(f64::from).unwrap_or(fallback_komi), initial_stones: position.initial_stones,
             initial_player: position.initial_player, moves: position.moves, max_visits: visits };
         let title = entry["title"].as_str().unwrap_or("My game").to_owned();
-        let run = if let Some(first) = jobs.first() {
+        let mut run = if let Some(first) = jobs.first() {
             game_analysis::prepare_with_provenance(request, title, first.provenance.clone())?
         } else { game_analysis::prepare(request, title, config, stop)? };
+        run.provenance.origin.catalogue = Some(game_analysis::CatalogueReference {
+            project_path: project.root().to_string_lossy().into_owned(),
+            game_id: id,
+        });
+        run.provenance.origin.original_sgf_path = original_sgf_path;
         jobs.push(run);
     }
     let batch = Batch { jobs, completed: 0 };
@@ -157,6 +189,43 @@ mod tests {
     use crate::{AnalysisResult, Colour};
 
     #[test]
+    fn removing_game_from_paused_queue_keeps_other_jobs_and_saved_results() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let project = crate::project_manager::ProjectManager::new().create("Personal", temp.path().join("project"))?;
+        for (index, sgf) in [
+            "(;SZ[19]PB[me]PW[one];B[aa];W[bb])",
+            "(;SZ[19]PB[me]PW[two];B[cc];W[dd])",
+        ].iter().enumerate() {
+            let record = crate::extract_main_variation(&crate::parse_collection(sgf.as_bytes())?)?;
+            project.importer()?.import_record("Test", "1", &format!("game-{index}"), &record)?;
+        }
+        let db = crate::database::open(&project.database_root())?;
+        let source: i64 = db.query_row("SELECT id FROM sources WHERE name='Test'", [], |row| row.get(0))?;
+        drop(db);
+        project.player_directory()?.save_my_names(None, "Me", &[(source, "me".into())])?;
+        let executable = temp.path().join("engine");
+        let network = temp.path().join("network");
+        let config_file = temp.path().join("config");
+        for path in [&executable, &network, &config_file] { std::fs::write(path, "fixture")?; }
+        let config = KataGoConfiguration::new(&executable, &network, &config_file, temp.path());
+        let analysis = temp.path().join("analysis.sqlite3");
+        let batch = create(&project, &analysis, &config, 10, "japanese", 6.5, &AtomicBool::new(false))?;
+        assert_eq!(batch.jobs.len(), 2);
+        let removed = &batch.jobs[0];
+        let target = crate::katago::AnalysisPosition {
+            board_size: removed.request.board_size, initial_stones: removed.request.initial_stones.clone(),
+            initial_player: removed.request.initial_player, moves: removed.request.moves.clone(),
+            current_player: removed.request.initial_player,
+        };
+        remove_game(&project, &target)?;
+        let saved = load(&project)?.context("remaining queue")?;
+        assert_eq!(saved.jobs.len(), 1);
+        assert_eq!(saved.completed, 0);
+        assert_ne!(saved.jobs[0].request.moves, target.moves);
+        Ok(())
+    }
+
+    #[test]
     fn durable_queue_resumes_checkpoints_and_rejects_changed_engine_files() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let project = crate::project_manager::ProjectManager::new().create("Personal", temp.path().join("project"))?;
@@ -183,12 +252,23 @@ mod tests {
         let selected = create_selected(&project, &analysis, &config, 10, "japanese", 6.5, &stop, &[selected_id])?;
         assert_eq!(selected.jobs.len(), 1);
         assert_eq!(selected.jobs[0].request.komi, 6.5);
+        assert_eq!(selected.jobs[0].provenance.origin.catalogue.as_ref().unwrap().project_path,
+            project.root().to_string_lossy());
+        assert_eq!(selected.jobs[0].provenance.origin.catalogue.as_ref().unwrap().game_id, selected_id);
+        assert_eq!(selected.jobs[0].provenance.origin.canonical_game_hash.as_deref(),
+            Some(crate::canonical_hash_hex_for_analysis(&selected.jobs[0].request)?.as_str()));
         assert!(create_selected(&project, &analysis, &config, 10, "japanese", 6.5, &stop, &[selected_id]).is_err());
         clear(&project)?;
         let batch = create(&project, &analysis, &config, 10, "japanese", 6.5, &stop)?;
         assert_eq!(batch.jobs.len(), 2);
         assert_eq!(batch.jobs[0].request.komi, 7.5);
         assert_eq!(batch.jobs[1].request.komi, 6.5);
+        for job in &batch.jobs {
+            assert_eq!(job.provenance.origin.catalogue.as_ref().unwrap().project_path,
+                project.root().to_string_lossy());
+            assert_eq!(job.provenance.origin.canonical_game_hash.as_deref(),
+                Some(crate::canonical_hash_hex_for_analysis(&job.request)?.as_str()));
+        }
         assert_eq!(summary(&project)?["remaining"], 2);
         assert!(create(&project, &analysis, &config, 10, "japanese", 6.5, &stop).is_err());
         let store = AnalysisStore::open(&analysis)?;

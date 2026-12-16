@@ -45,7 +45,7 @@ pub mod task_progress;
 mod game_date;
 
 pub use board::{Board, Colour, Move};
-pub use canonical::{canonical_hash, canonical_hash_hex};
+pub use canonical::{canonical_hash, canonical_hash_for_analysis, canonical_hash_hex, canonical_hash_hex_for_analysis};
 pub use game::{GameRecord, Metadata, SetupStone, extract_main_variation};
 pub use katago::{
     AnalysisCandidate, AnalysisMove, AnalysisOutcome, AnalysisPoint, AnalysisPosition,
@@ -95,6 +95,7 @@ pub mod personal_import;
 pub mod personal_report;
 
 pub mod personal_batch;
+pub mod personal_game_removal;
 
 pub mod horrors;
 

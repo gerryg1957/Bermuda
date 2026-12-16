@@ -9,6 +9,35 @@ use crate::{AnalysisRequest, AnalysisResult, AnalysisOutcome, Colour, EngineVers
 /// Called while waiting for an engine, with what it is doing (`EngineWait`).
 pub type Waiting<'a> = &'a mut dyn FnMut(&str);
 
+/// Where a saved analysis came from, when Bermuda can identify that source.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AnalysisOrigin {
+    #[serde(default)]
+    pub canonical_game_hash: Option<String>,
+    #[serde(default)]
+    pub catalogue: Option<CatalogueReference>,
+    #[serde(default)]
+    pub study_path: Option<String>,
+    #[serde(default)]
+    pub original_sgf_path: Option<String>,
+    /// `None` means an older or otherwise ambiguous run; do not infer scope.
+    #[serde(default)]
+    pub scope: Option<AnalysisScope>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CatalogueReference {
+    pub project_path: String,
+    pub game_id: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AnalysisScope {
+    WholeGame,
+    FocusedPosition { turn: u32 },
+}
+
 const POLICY: u32 = 1;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -23,6 +52,10 @@ pub struct Provenance {
     pub config_sha256: String,
     pub score_perspective: String,
     pub created_at: u64,
+    /// Game identity and source context are descriptive and do not affect the
+    /// engine/settings run key. Absent in older saved headers.
+    #[serde(default)]
+    pub origin: AnalysisOrigin,
     /// What the engine reported for `query_version`. Shown for local engines;
     /// part of a remote engine's identity.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -228,6 +261,7 @@ pub fn identify_run(request: AnalysisRequest, title: String, config: &KataGoConf
         // Keep focused runs distinct from whole-game checkpoints, including turn 0.
         run.run_id = digest(&serde_json::to_vec(&("position", &run.run_id, turn))?);
         run.focus_turn = Some(turn);
+        run.provenance.origin.scope = Some(AnalysisScope::FocusedPosition { turn });
     }
     Ok((run, engine))
 }
@@ -241,6 +275,9 @@ pub(crate) fn prepare_with_provenance(mut request: AnalysisRequest, title: Strin
         // The engine kind keeps remote identities apart from local file hashes.
         Some(_) => serde_json::to_vec(&(&request, POLICY, "remote", &engine, &network, &config))?,
     };
+    let mut provenance = provenance;
+    provenance.origin.canonical_game_hash = Some(crate::canonical_hash_hex_for_analysis(&request)?);
+    provenance.origin.scope = Some(AnalysisScope::WholeGame);
     Ok(GameAnalysis { run_id: digest(&key), title, request, provenance, results: Vec::new(), refinements: Vec::new(), focus_turn: None })
 }
 
@@ -305,6 +342,46 @@ pub struct AnalysisCoverage {
 }
 
 impl AnalysisStore {
+    /// Delete every saved whole-game run for one exact history, unless another
+    /// retained game has the same analysis input. Focused position studies are
+    /// deliberately left alone.
+    pub fn delete_unshared_whole_game_runs(
+        path: &Path,
+        target: &crate::katago::AnalysisPosition,
+        retained: &[crate::katago::AnalysisPosition],
+    ) -> Result<bool> {
+        let same_history = |a: &crate::katago::AnalysisPosition, b: &crate::katago::AnalysisPosition| {
+            a.board_size == b.board_size && a.initial_player == b.initial_player
+                && a.initial_stones == b.initial_stones && a.moves == b.moves
+        };
+        if retained.iter().any(|position| same_history(target, position)) {
+            return Ok(false);
+        }
+        if !path.is_file() { return Ok(true); }
+        let mut store = Self::open(path)?;
+        let mut query = store.db.prepare("SELECT id,header FROM analysis_runs")?;
+        let rows = query.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        drop(query);
+        let ids = rows.into_iter().filter_map(|(id, header)| {
+            let run: GameAnalysis = serde_json::from_str(&header).ok()?;
+            let request = &run.request;
+            (run.focus_turn.is_none() && request.board_size == target.board_size
+                && request.initial_player == target.initial_player
+                && request.initial_stones == target.initial_stones && request.moves == target.moves)
+                .then_some(id)
+        }).collect::<Vec<_>>();
+        let transaction = store.db.transaction()?;
+        for id in ids {
+            transaction.execute("DELETE FROM analysis_candidates WHERE run_id=?1", [&id])?;
+            transaction.execute("DELETE FROM analysis_position_inbox WHERE run_id=?1", [&id])?;
+            transaction.execute("DELETE FROM analysis_positions WHERE run_id=?1", [&id])?;
+            transaction.execute("DELETE FROM analysis_runs WHERE id=?1", [&id])?;
+        }
+        transaction.commit()?;
+        Ok(true)
+    }
+
     pub fn coverage(path: &Path, positions: &[crate::katago::AnalysisPosition]) -> Result<Vec<Option<AnalysisCoverage>>> {
         if !path.is_file() { return Ok(vec![None; positions.len()]); }
         let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
@@ -725,6 +802,42 @@ pub(crate) mod tests {
     }
     fn result(turn: u32, score: f64) -> AnalysisResult {
         AnalysisResult { id: "test".into(), turn_number: turn, current_player: if turn % 2 == 0 { Colour::Black } else { Colour::White }, score_lead: score, win_rate: 0.5, visits: 10, candidates: vec![], is_during_search: false, warnings: vec![] }
+    }
+    #[test]
+    fn removal_deletes_all_unshared_whole_game_settings_but_keeps_shared_and_focused_runs() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let (_, request) = fixture(temp.path());
+        let path = temp.path().join("analysis.sqlite3");
+        let mut ids = Vec::new();
+        for (komi, visits) in [(6.5, 10), (7.5, 20)] {
+            let mut variant = request.clone();
+            variant.komi = komi;
+            variant.max_visits = visits;
+            let run = prepare_with_provenance(variant, "Game".into(), Provenance::default())?;
+            let store = AnalysisStore::open(&path)?;
+            let mut run = store.restore(run)?;
+            store.save_position(&run, &result(0, 1.0))?;
+            run.results.push(result(0, 1.0));
+            ids.push(run.run_id);
+        }
+        let focused = prepare_with_provenance(request.clone(), "Focused".into(), Provenance::default())?;
+        let focused_id = digest(&serde_json::to_vec(&("position", &focused.run_id, 1_u32))?);
+        let mut focused = focused;
+        focused.run_id = focused_id.clone();
+        focused.focus_turn = Some(1);
+        AnalysisStore::open(&path)?.restore(focused)?;
+        let target = crate::katago::AnalysisPosition {
+            board_size: request.board_size, initial_stones: request.initial_stones.clone(),
+            initial_player: request.initial_player, moves: request.moves.clone(),
+            current_player: Colour::Black,
+        };
+        assert!(!AnalysisStore::delete_unshared_whole_game_runs(&path, &target, &[target.clone()])?);
+        for id in &ids { AnalysisStore::open(&path)?.load(id)?; }
+        assert!(AnalysisStore::delete_unshared_whole_game_runs(&path, &target, &[])?);
+        let store = AnalysisStore::open(&path)?;
+        for id in ids { assert!(store.load(&id).is_err()); }
+        assert!(store.load(&focused_id).is_ok());
+        Ok(())
     }
     fn pass_candidate() -> crate::katago::AnalysisCandidate {
         crate::katago::AnalysisCandidate { vertex: AnalysisVertex::Pass, visits: 1,
@@ -1246,8 +1359,67 @@ for line in sys.stdin:
             "created_at":1796324911}"#)?;
         assert_eq!(saved.engine_sha256, "e");
         assert!(saved.katago_version.is_none() && saved.katago_git_hash.is_none());
+        assert!(saved.origin.canonical_game_hash.is_none() && saved.origin.scope.is_none());
         // Runs without a version are saved as before.
         assert!(!serde_json::to_string(&saved)?.contains("katago_version"));
+        Ok(())
+    }
+
+    #[test]
+    fn run_origin_is_created_persisted_and_reopened() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let (config, request) = fixture(temp.path());
+        let expected_hash = crate::canonical_hash_hex_for_analysis(&request)?;
+        let mut run = prepare(request.clone(), "Game".into(), &config, &AtomicBool::new(false))?;
+        run.provenance.origin.catalogue = Some(CatalogueReference {
+            project_path: "/disposable/project".into(), game_id: 42,
+        });
+        run.provenance.origin.study_path = Some("/disposable/study.sgf".into());
+        run.provenance.origin.original_sgf_path = Some("/disposable/original.sgf".into());
+        let expected_origin = run.provenance.origin.clone();
+        let path = temp.path().join("analysis.sqlite3");
+        let store = AnalysisStore::open(&path)?;
+        let run = store.restore(run)?;
+        store.save_position(&run, &result(0, 1.0))?;
+        drop(store);
+
+        let reopened = AnalysisStore::open(&path)?.load(&run.run_id)?;
+        assert_eq!(reopened.provenance.origin, expected_origin);
+        assert_eq!(reopened.provenance.origin.canonical_game_hash.as_deref(), Some(expected_hash.as_str()));
+        assert_eq!(reopened.provenance.origin.scope, Some(AnalysisScope::WholeGame));
+
+        let focused = prepare_position(request.clone(), "Focused".into(), &config, &AtomicBool::new(false), 1)?;
+        assert_eq!(focused.provenance.origin.canonical_game_hash.as_deref(), Some(expected_hash.as_str()));
+        assert_eq!(focused.provenance.origin.scope, Some(AnalysisScope::FocusedPosition { turn: 1 }));
+        let focused_store = AnalysisStore::open(&path)?;
+        let focused = focused_store.restore(focused)?;
+        let focused_id = focused.run_id.clone();
+        drop(focused_store);
+        let reopened_focused = AnalysisStore::open(&path)?.load(&focused_id)?;
+        assert_eq!(reopened_focused.provenance.origin.canonical_game_hash.as_deref(), Some(expected_hash.as_str()));
+        assert_eq!(reopened_focused.provenance.origin.scope, Some(AnalysisScope::FocusedPosition { turn: 1 }));
+        Ok(())
+    }
+
+    #[test]
+    fn old_saved_run_headers_without_origin_remain_readable() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let (config, request) = fixture(temp.path());
+        let path = temp.path().join("analysis.sqlite3");
+        let store = AnalysisStore::open(&path)?;
+        let mut run = prepare(request, "Legacy".into(), &config, &AtomicBool::new(false))?;
+        run.provenance.origin = AnalysisOrigin::default();
+        run = store.restore(run)?;
+        store.save_position(&run, &result(0, 1.0))?;
+        let header: String = store.db.query_row("SELECT header FROM analysis_runs WHERE id=?1", [&run.run_id], |r| r.get(0))?;
+        let mut value: serde_json::Value = serde_json::from_str(&header)?;
+        value["provenance"].as_object_mut().unwrap().remove("origin");
+        store.db.execute("UPDATE analysis_runs SET header=?2 WHERE id=?1", params![run.run_id, value.to_string()])?;
+        drop(store);
+
+        let reopened = AnalysisStore::open(&path)?.load(&run.run_id)?;
+        assert_eq!(reopened.results.len(), 1);
+        assert_eq!(reopened.provenance.origin, AnalysisOrigin::default());
         Ok(())
     }
     #[cfg(unix)]

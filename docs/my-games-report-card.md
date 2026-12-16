@@ -63,6 +63,15 @@ missing komi uses the visible fallback. Completed games are skipped. Changing
 settings does not trigger automatic reanalysis of completed games. Partial runs
 with matching engine contents and settings resume; other runs remain saved.
 
+After choosing **Analysis options…** from a local SGF or OGS import, the import
+selection offers **Analyse all pending games**, covering every identified
+outstanding My Games entry regardless of the live report's recent-game limit.
+**This import only** appears when it selects a different set. Counts include
+pending and partial games; completed games are omitted and duplicate catalogue
+occurrences count once. These choices select the batch only: the existing
+settings and explicit **Start analysis** action remain in effect. A saved paused
+queue keeps its own **Resume batch** action and is not replaced by an import.
+
 The game list and requests are snapshotted before analysis into a separate
 SQLite queue under the personal project's cache directory. New imports do not
 silently join a running batch. One game is analysed at a time, with existing

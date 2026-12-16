@@ -39,6 +39,57 @@ pub fn build_selected_with_limit(project: &Project, analysis_path: &Path, select
     summarise(&evidence, total, identified)
 }
 
+/// Canonical My Games needing whole-game analysis for a selection. Partial runs
+/// remain eligible so the batch worker can resume their saved positions.
+pub fn outstanding_game_ids(project: &Project, analysis_path: &Path, selected: &[i64], limit: usize) -> Result<Vec<i64>> {
+    let Some(me) = project.player_directory()?.personal_player_id()? else { return Ok(Vec::new()); };
+    let db = Connection::open_with_flags(project.database_root().join("metadata.sqlite3"), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let sql = "SELECT s.game_id FROM game_sources s JOIN game_metadata m ON m.game_source_id=s.id
+        GROUP BY s.game_id
+        HAVING MAX(COALESCE(m.black_player_id = ?1, 0)) + MAX(COALESCE(m.white_player_id = ?1, 0)) = 1
+        ORDER BY MAX(COALESCE(m.played_date_sort, '')) DESC, s.game_id DESC";
+    let mut query = db.prepare(sql)?;
+    let mut rows = query.query([me])?;
+    let mut ids = Vec::new();
+    while let Some(row) = rows.next()? {
+        let id: i64 = row.get(0)?;
+        if !selected.is_empty() {
+            if selected.contains(&id) { ids.push(id); }
+        } else if limit == 0 || ids.len() < limit {
+            ids.push(id);
+        }
+    }
+    drop(rows);
+    drop(query);
+    drop(db);
+    if ids.is_empty() || !analysis_path.is_file() { return Ok(ids); }
+    let game_store = project.game_store()?;
+    let positions = ids.iter().map(|id| {
+        let states = game_store.positions(*id)?;
+        analysis_position_from_states(&states, states.len().saturating_sub(1))
+    }).collect::<Result<Vec<_>>>()?;
+    let coverage = AnalysisStore::coverage(analysis_path, &positions)?;
+    Ok(ids.into_iter().zip(coverage).filter_map(|(id, saved)|
+        saved.filter(|run| run.completed >= run.total).is_none().then_some(id)
+    ).collect())
+}
+
+/// Extract the pending and partial canonical game IDs from a report snapshot.
+pub fn outstanding_ids_in_report(report: &Value) -> Vec<i64> {
+    if report["needs_names"] == true { return Vec::new(); }
+    let mut ids = report["pending"].as_array().into_iter().flatten()
+        .filter_map(|game| game["game_id"].as_i64()).collect::<Vec<_>>();
+    for game in report["groups"].as_array().into_iter().flatten()
+        .flat_map(|group| group["analysed"].as_array().into_iter().flatten()) {
+        if game["complete"] == false {
+            if let Some(id) = game["game_id"].as_i64() { ids.push(id); }
+        }
+    }
+    ids.sort_unstable();
+    ids.dedup();
+    ids
+}
+
 /// Shared saved personal-game evidence; no engine is started.
 pub(crate) fn saved_evidence(project: &Project, analysis_path: &Path, selected: &[i64], limit: usize)
     -> Result<(Vec<(Value, Option<GameAnalysis>)>, i64, i64)> {
@@ -190,6 +241,23 @@ mod tests {
         assert_eq!(build_selected_with_limit(&project, &path, &[], 5)?["selected"], 5);
         assert_eq!(build_selected_with_limit(&project, &path, &[], 50)?["selected"], 22);
         assert_eq!(build_selected_with_limit(&project, &path, &[], 0)?["selected"], 22);
+        let first_pending = outstanding_game_ids(&project, &path, &[], 0)?;
+        assert_eq!(first_pending.len(), 22);
+        assert!(first_pending.contains(&ids[0]));
+        let latest_only = outstanding_game_ids(&project, &path, &[], 20)?;
+        assert_eq!(latest_only.len(), 20);
+        assert!(!latest_only.contains(&ids[0]));
+        // A later import must not replace earlier outstanding games.
+        let later = crate::extract_main_variation(&crate::parse_collection(
+            b"(;SZ[19]PB[me]PW[other]DT[2026-11-23];B[pp])")?)?;
+        let later_id = match project.importer()?.import_record("Test", "1", "later", &later)? {
+            crate::importer::ImportOutcome::Imported { game_id, .. } => game_id,
+            _ => panic!("fixture should be a new canonical game"),
+        };
+        let after_later_import = outstanding_game_ids(&project, &path, &[], 0)?;
+        assert_eq!(after_later_import.len(), 23);
+        assert!(first_pending.iter().all(|id| after_later_import.contains(id)));
+        assert!(after_later_import.contains(&later_id));
         assert_eq!(build_selected_with_limit(&project, &path, &[ids[0], ids[1]], 1)?["selected"], 2);
         let selected = build_selected(&project, &path, &[ids[0], ids[0], -1])?;
         assert_eq!(selected["selected"], 1);
@@ -243,10 +311,12 @@ mod tests {
                 let partial = build(&project, &path)?;
                 assert_eq!(partial["partial"], 1);
                 assert_eq!(partial["groups"][0]["decisions"], 1);
+                assert_eq!(outstanding_game_ids(&project, &path, &[], 0)?, vec![game_id]);
             }
         }
         let report = build(&project, &path)?;
         assert_eq!(report["complete"], 1);
+        assert!(outstanding_game_ids(&project, &path, &[], 0)?.is_empty());
         assert_eq!(report["groups"][0]["decisions"], 1); // Opponent's 6-point loss is excluded.
         assert_eq!(report["groups"][0]["examples"][0]["loss"], 5.0);
         assert_eq!(report["groups"][0]["examples"][0]["move"], 1);
@@ -263,6 +333,7 @@ mod tests {
         assert_eq!(refreshed["selected"], 2);
         assert_eq!(refreshed["complete"], 1);
         assert_eq!(refreshed["pending"].as_array().unwrap().len(), 1);
+        assert_eq!(outstanding_game_ids(&project, &path, &[], 0)?.len(), 1);
         let db = crate::database::open(&project.database_root())?;
         db.execute("UPDATE game_metadata SET black_player_id=NULL, white_player_id=?1
             WHERE game_source_id IN (SELECT id FROM game_sources WHERE game_id=?2)", rusqlite::params![me, game_id])?;
