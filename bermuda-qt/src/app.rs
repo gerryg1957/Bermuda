@@ -1066,10 +1066,10 @@ fn start_katago_worker(qt_thread: cxx_qt::CxxQtThread<ffi::BermudaApp>) -> KataG
 }
 
 fn format_katago_analysis(analysis: &AnalysisResult, board_size: u8) -> Result<String, String> {
-    let candidate = analysis
-        .candidates
-        .first()
-        .ok_or_else(|| "KataGo returned no candidate moves".to_owned())?;
+    let Some(candidate) = analysis.first_candidate() else {
+        return Ok(format!("No confirmed suggestion     Black ({:.1} pts, {:.0}% win)     {} visits",
+            analysis.score_lead, analysis.win_rate * 100.0, analysis.visits));
+    };
 
     let candidate_name = analysis_vertex_name(&candidate.vertex, board_size)?;
 

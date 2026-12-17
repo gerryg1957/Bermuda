@@ -161,6 +161,21 @@ estimates nor a principal variation are presented as instructions for the player
 
 **Bermuda organises evidence; KataGo evaluates; the player investigates.**
 
+### Candidate ordering
+
+[Candidate validation](katago-integration.md#candidate-evidence) preserves
+the original order of surviving moves. The quick suggestion, Chamber of
+Horrors and Move Map use the original first entry. If that entry is invalid,
+the suggestion and report marker are unavailable and Move Map omits the
+comparison. Root estimates and decision losses remain available.
+
+Review ranks by original visits, taking the first move in a tie. Focused
+searches extend the selected move with the most visited reply, taking the
+last in a tie. If that ranking loses its leader or a rejected entry has
+unknown visits, Review withholds the recommendation or the focused line
+stops at the selected move, respectively. Valid alternatives remain
+available for investigation.
+
 ### Deeper candidate investigation
 
 Select a candidate and use **Analyse this candidate more deeply**. The visit

@@ -50,7 +50,7 @@ mod tests {
         let run = crate::game_analysis::prepare_with_provenance(request, "Game".into(), Provenance::default())?;
         let store = AnalysisStore::open(&analysis_path)?;
         let mut run = store.restore(run)?;
-        let result = crate::AnalysisResult { id: "test".into(), turn_number: 0,
+        let result = crate::AnalysisResult { missing_preferences: Default::default(), id: "test".into(), turn_number: 0,
             current_player: crate::Colour::Black, score_lead: 1.0, win_rate: 0.5,
             visits: 10, candidates: Vec::new(), is_during_search: false, warnings: Vec::new() };
         store.save_position(&run, &result)?;
@@ -96,7 +96,7 @@ mod tests {
         let analysis_path = temp.path().join("game-analysis.sqlite3");
         let store = AnalysisStore::open(&analysis_path)?;
         let mut saved = store.restore(run)?;
-        let result = crate::AnalysisResult { id: "test".into(), turn_number: 0,
+        let result = crate::AnalysisResult { missing_preferences: Default::default(), id: "test".into(), turn_number: 0,
             current_player: crate::Colour::Black, score_lead: 1.0, win_rate: 0.5,
             visits: 10, candidates: Vec::new(), is_during_search: false, warnings: Vec::new() };
         store.save_position(&saved, &result)?;

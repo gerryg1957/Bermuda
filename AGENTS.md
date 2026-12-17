@@ -68,3 +68,9 @@ Keep each change focused on the user's requested task. Do not add unrelated
 cleanup, features, or broad refactors. Preserve existing user data and
 behaviour unless the requested change requires otherwise. Do not commit or
 push changes without the user's explicit approval.
+
+## QML validation
+
+On openSUSE use `qmllint6` for QML validation.
+The unqualified `qmllint` invokes Qt 5 and is unsuitable for Bermuda.
+If necessary, use `/usr/lib64/qt6/bin/qmllint`.

@@ -865,7 +865,7 @@ mod tests {
         })?;
         // Save an actual engine result, so catalogue coverage must still find it.
         let result = crate::AnalysisResult {
-            id: "old".into(),
+            missing_preferences: Default::default(), id: "old".into(),
             turn_number: 0,
             current_player: crate::Colour::Black,
             visits: 1000,

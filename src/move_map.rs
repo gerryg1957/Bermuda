@@ -36,7 +36,7 @@ pub fn build(project: &Project, analysis: &Path, from: &str, to: &str) -> Result
             let turn=d["move"].as_u64().unwrap_or(0) as usize;
             let Some(actual)=turn.checked_sub(1).and_then(|i|run.request.moves.get(i)) else {omitted+=1;continue;};
             let Some(before)=run.results.iter().find(|r|r.turn_number as usize==turn-1) else {omitted+=1;continue;};
-            let Some(best)=before.candidates.first() else {omitted+=1;continue;};
+            let Some(best)=before.first_candidate() else {omitted+=1;continue;};
             let Some(dist)=distance(&actual.vertex,&best.vertex) else {omitted+=1;continue;};
             let Some(loss)=d["estimated_loss"].as_f64().filter(|n|n.is_finite()) else {omitted+=1;continue;};
             let sign=if actual.colour==crate::Colour::Black {1.0}else{-1.0};

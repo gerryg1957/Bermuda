@@ -345,7 +345,7 @@ mod tests {
             results: vec![], refinements: vec![],
         })?;
         for (turn, score) in [0.0, -5.0, 1.0].into_iter().enumerate() {
-            let result = AnalysisResult { id: "test".into(), turn_number: turn as u32,
+            let result = AnalysisResult { missing_preferences: Default::default(), id: "test".into(), turn_number: turn as u32,
                 current_player: if turn % 2 == 0 { Colour::Black } else { Colour::White },
                 score_lead: score, win_rate: if turn == 0 { 0.7 } else { 0.5 }, visits: 10, candidates: vec![], is_during_search: false, warnings: vec![] };
             store.save_position(&run, &result)?;

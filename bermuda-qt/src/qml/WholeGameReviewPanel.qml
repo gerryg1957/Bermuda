@@ -191,7 +191,8 @@ Frame {
             return c.user_move && panel.activeTrialVertex.length > 0
                 && JSON.stringify(c.vertex) === panel.activeTrialVertex
         })
-        return primary.concat(extra, own).map(function(c,index) { return Object.assign({},c,{recommended: engine.length > 0 && c.sourceIndex === engine[0].sourceIndex}) })
+        const missing = currentResult.missing_preferences
+        return primary.concat(extra, own).map(function(c,index) { return Object.assign({},c,{recommended: !(missing && missing.review) && engine.length > 0 && c.sourceIndex === engine[0].sourceIndex}) })
     }
     property var decisions: (report.decisions || []).filter(function(d) {
         return (decisionRanking.currentIndex === 0 ? d.win_loss >= 5 : d.estimated_loss >= 1) && (colourFilter.currentIndex === 0

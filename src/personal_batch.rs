@@ -304,7 +304,7 @@ mod tests {
         let store = AnalysisStore::open(&analysis)?;
         let first = store.restore(batch.jobs[0].clone())?;
         let result = |run: &GameAnalysis, turn: usize| AnalysisResult {
-            id: "test".into(), turn_number: turn as u32,
+            missing_preferences: Default::default(), id: "test".into(), turn_number: turn as u32,
             current_player: run.request.moves.get(turn).map(|m| m.colour)
                 .unwrap_or(Colour::Black), score_lead: 0.0, win_rate: 0.5,
             visits: 10, candidates: vec![], is_during_search: false, warnings: vec![],

@@ -250,6 +250,27 @@ For personal behavioural analysis, estimated score loss is expected to be the pr
 
 Move categories displayed to users should be derived by Bermuda from stored numerical results. This allows thresholds and terminology to change without rerunning KataGo.
 
+### Candidate evidence
+
+Bermuda decodes each move independently. A retained candidate needs a point
+on the board or a pass, positive integer visits, a finite Black score and a
+Black win probability in [0, 1]. One visit is enough. There is no score
+cutoff or comparison with the root estimate. The first valid entry for a
+vertex survives in source order.
+
+When the request history can be replayed, Bermuda checks the move and its
+alternating continuation with the same board rules used for preview, including
+simple ko. This does not enforce ruleset-specific superko. A missing or
+malformed line, a different starting move or an illegal suffix leaves the
+candidate available as a single move.
+
+Saved positions, pending replies, focused investigations and snapshot runs
+are checked in memory. A focused record must match its stored turn and vertex
+and have a corresponding position. Loading leaves the source rows unchanged.
+New results can carry optional `missing_preferences` flags to distinguish a
+filtered leader from an intact list after reopening. See
+[Review and candidate ordering](whole-game-analysis.md#candidate-ordering).
+
 ## Analysis queue
 
 Corpus analysis should eventually be represented as work items in a persistent queue.

@@ -69,7 +69,7 @@ pub fn build(project: &Project, analysis: &Path, options: &Options) -> Result<Va
             entry["loss"] = json!(loss);
             entry["played"] = json!(vertex(&run.request.moves[turn-1].vertex));
             let best = run.results.iter().find(|r| r.turn_number as usize == turn-1)
-                .and_then(|r| r.candidates.first()).map(|c| c.vertex);
+                .and_then(|r| r.first_candidate()).map(|c| c.vertex);
             entry["best"] = json!(best.as_ref().map(vertex));
             entry["best_vertex"] = json!(best);
             entries.push(entry);
@@ -168,14 +168,25 @@ mod tests {
             results:vec![],refinements:vec![],
         })?;
         for (turn,score) in [0.0,-5.0,10.0,7.0].into_iter().enumerate() {
-            let result=AnalysisResult {id:"test".into(),turn_number:turn as u32,current_player:if turn%2==0 {Colour::Black}else{Colour::White},
+            let mut result=AnalysisResult {missing_preferences: Default::default(), id:"test".into(),turn_number:turn as u32,current_player:if turn%2==0 {Colour::Black}else{Colour::White},
                 score_lead:score,win_rate:0.7-turn as f64*0.1,visits:200,candidates:vec![],is_during_search:false,warnings:vec![]};
+            if turn == 0 {
+                let good = crate::AnalysisCandidate {
+                    vertex: run.request.moves[0].vertex, visits: 1, score_lead: 0.0,
+                    win_rate: 0.7, principal_variation: vec![],
+                };
+                result.candidates = vec![crate::AnalysisCandidate {
+                    vertex: AnalysisVertex::Pass, win_rate: 1.2, visits: 10, ..good.clone()
+                }, good];
+            }
             store.save_position(&run,&result)?;run.results.push(result);
         }
         let report=build(&project,&path,&options)?;
         assert_eq!(report["entries"].as_array().unwrap().len(),1);
         assert_eq!(report["entries"][0]["move"],1); // Excludes opponent's larger loss.
         assert_eq!(report["entries"][0]["black_rank"],"7k");
+        assert!(report["entries"][0]["best"].is_null());
+        assert_eq!(store.load(&run.run_id)?.results[0].candidates.len(), 1);
         assert!(report["entries"][0]["svg"].as_str().unwrap().contains(r#"x="15" y="15""#)); // aa = top left
         // A later build with a higher budget cannot displace the preferred budget.
         let old_results = run.results.clone();

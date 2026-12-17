@@ -48,6 +48,7 @@ pub struct Snapshot {
     pub created_at: u64,
     pub group: GameGroup,
     /// One run per member, including excluded members when analysis exists.
+    #[serde(deserialize_with = "read_runs")]
     pub runs: Vec<Option<GameAnalysis>>,
     /// Personal decision rows are frozen too, so later scoring policy changes
     /// cannot reinterpret the printed appendix.
@@ -55,6 +56,14 @@ pub struct Snapshot {
     /// Frozen presentation data, rather than a summary recomputed by future code.
     pub report: Value,
 }
+fn read_runs<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Option<GameAnalysis>>, D::Error> {
+    let mut runs = Vec::<Option<GameAnalysis>>::deserialize(d)?;
+    for run in runs.iter_mut().flatten() {
+        run.validate_candidates();
+    }
+    Ok(runs)
+}
+
 // Derive graph points from frozen bar-chart counts; never re-score old decisions.
 fn snapshot_trend_series(snapshot: &Snapshot) -> Result<Vec<Value>> {
     let mut series = Vec::new();
@@ -541,7 +550,7 @@ mod tests {
             .map(|m| m.colour)
             .unwrap_or_else(|| run.request.moves.last().unwrap().colour.opponent());
         let result = AnalysisResult {
-            id: String::new(),
+            missing_preferences: Default::default(), id: String::new(),
             turn_number: turn as u32,
             current_player: player,
             score_lead: score,

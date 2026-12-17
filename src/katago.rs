@@ -41,10 +41,12 @@ pub struct AnalysisCandidate {
     /// Win probability for Black when produced by `KataGoProcess`.
     pub win_rate: f64,
 
+    #[serde(default, deserialize_with = "read_line")]
     pub principal_variation: Vec<AnalysisVertex>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(from = "StoredResult")]
 pub struct AnalysisResult {
     pub id: String,
     pub turn_number: u32,
@@ -57,9 +59,232 @@ pub struct AnalysisResult {
     pub win_rate: f64,
 
     pub visits: u64,
+    #[serde(default, skip_serializing_if = "MissingPreferences::none")]
+    pub missing_preferences: MissingPreferences,
     pub candidates: Vec<AnalysisCandidate>,
     pub is_during_search: bool,
     pub warnings: Vec<String>,
+}
+
+/// Rejections can affect each existing ordering differently. Persist only
+/// missing preferences so that a reload cannot promote a surviving move.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct MissingPreferences {
+    pub first: bool,
+    pub review: bool,
+    pub reply: bool,
+}
+
+impl MissingPreferences {
+    fn none(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+fn read_line<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(
+    deserializer: D,
+) -> Result<Vec<T>, D::Error> {
+    let raw = Box::<serde_json::value::RawValue>::deserialize(deserializer)?;
+    Ok(serde_json::from_str(raw.get()).unwrap_or_default())
+}
+
+// Decode entries independently, including numbers outside f64's range.
+#[derive(Deserialize)]
+struct StoredResult {
+    id: String,
+    turn_number: u32,
+    current_player: Colour,
+    score_lead: f64,
+    win_rate: f64,
+    visits: u64,
+    candidates: Vec<Box<serde_json::value::RawValue>>,
+    #[serde(default)]
+    missing_preferences: MissingPreferences,
+    is_during_search: bool,
+    warnings: Vec<String>,
+}
+
+impl From<StoredResult> for AnalysisResult {
+    fn from(raw: StoredResult) -> Self {
+        let mut result = Self {
+            id: raw.id,
+            turn_number: raw.turn_number,
+            current_player: raw.current_player,
+            score_lead: raw.score_lead,
+            win_rate: raw.win_rate,
+            visits: raw.visits,
+            candidates: Vec::new(),
+            missing_preferences: raw.missing_preferences,
+            is_during_search: raw.is_during_search,
+            warnings: raw.warnings,
+        };
+        result.decode_candidates(raw.candidates, |json| serde_json::from_str(json).ok());
+        result
+    }
+}
+
+impl AnalysisResult {
+    pub(crate) fn check_position(&mut self, request: &AnalysisRequest) {
+        if !self.candidates.is_empty() {
+            self.validate_candidates(request.board_size, request.board_at(self.turn_number).as_ref());
+        }
+    }
+
+    pub fn first_candidate(&self) -> Option<&AnalysisCandidate> {
+        self.candidates
+            .first()
+            .filter(|_| !self.missing_preferences.first)
+    }
+
+    fn decode_candidates(
+        &mut self,
+        entries: Vec<Box<serde_json::value::RawValue>>,
+        decode: impl Fn(&str) -> Option<AnalysisCandidate>,
+    ) {
+        #[derive(Deserialize)]
+        struct Visits {
+            visits: u64,
+        }
+        self.filter_candidates(entries.iter().map(|entry| {
+            let candidate = decode(entry.get());
+            let visits = candidate.as_ref().map(|c| c.visits).or_else(|| {
+                serde_json::from_str::<Visits>(entry.get())
+                    .ok()
+                    .map(|v| v.visits)
+            });
+            (visits, candidate)
+        }));
+    }
+
+    fn filter_candidates(
+        &mut self,
+        entries: impl Iterator<Item = (Option<u64>, Option<AnalysisCandidate>)>,
+    ) {
+        let mut highest = 0;
+        let mut review_missing = false;
+        let mut reply_missing = false;
+        for (index, (visits, candidate)) in entries.enumerate() {
+            let rejected = candidate.is_none();
+            if index == 0 && rejected {
+                self.missing_preferences.first = true;
+            }
+            if let Some(visits) = visits {
+                // Review breaks ties by source order. max_by_key takes the last tie.
+                if visits > highest {
+                    review_missing = rejected;
+                }
+                if visits >= highest {
+                    reply_missing = rejected;
+                    highest = visits;
+                }
+            } else {
+                self.missing_preferences.review = true;
+                self.missing_preferences.reply = true;
+            }
+            if let Some(candidate) = candidate {
+                self.candidates.push(candidate);
+            }
+        }
+        self.missing_preferences.review |= review_missing;
+        self.missing_preferences.reply |= reply_missing;
+    }
+
+    pub(crate) fn validate_candidates(&mut self, size: u8, board: Option<&crate::Board>) {
+        let mut seen = Vec::new();
+        let candidates = std::mem::take(&mut self.candidates);
+        let player = self.current_player;
+        self.filter_candidates(candidates.into_iter().map(|mut c| {
+            let visits = c.visits;
+            let valid = c.validate(size, board, player) && !seen.contains(&c.vertex);
+            if valid {
+                seen.push(c.vertex);
+            }
+            (Some(visits), valid.then_some(c))
+        }));
+    }
+}
+
+impl AnalysisVertex {
+    fn board_point(self, size: u8) -> Option<Option<u16>> {
+        match self {
+            Self::Pass => Some(None),
+            Self::Point(p) if p.x < size && p.y < size => Some(Some(
+                u16::from(size - 1 - p.y) * u16::from(size) + u16::from(p.x),
+            )),
+            _ => None,
+        }
+    }
+}
+
+impl AnalysisRequest {
+    fn initial_board(&self) -> Option<crate::Board> {
+        let mut board = crate::Board::new(self.board_size).ok()?;
+        for stone in &self.initial_stones {
+            let point = AnalysisVertex::Point(stone.point).board_point(self.board_size)??;
+            board.set_setup(stone.colour, point).ok()?;
+        }
+        Some(board)
+    }
+
+    pub(crate) fn board_at(&self, turn: u32) -> Option<crate::Board> {
+        self.advance(self.initial_board()?, 0, turn)
+    }
+
+    // Saved whole-game results are ordered. Replay each recorded move once.
+    pub(crate) fn check_results(&self, results: &mut [AnalysisResult]) {
+        let mut board = self.initial_board();
+        let mut previous = 0;
+        for result in results {
+            board = board.and_then(|b| self.advance(b, previous, result.turn_number));
+            result.validate_candidates(self.board_size, board.as_ref());
+            previous = result.turn_number;
+        }
+    }
+
+    fn advance(&self, mut board: crate::Board, start: u32, end: u32) -> Option<crate::Board> {
+        for mv in self.moves.get(start as usize..end as usize)? {
+            board.play_archival(crate::Move {
+                colour: mv.colour,
+                point: mv.vertex.board_point(self.board_size)?,
+            }).ok()?;
+        }
+        Some(board)
+    }
+}
+
+impl AnalysisCandidate {
+    pub(crate) fn validate(
+        &mut self,
+        size: u8,
+        board: Option<&crate::Board>,
+        player: Colour,
+    ) -> bool {
+        if self.visits == 0 || !self.score_lead.is_finite() || !(0.0..=1.0).contains(&self.win_rate)
+        {
+            return false;
+        }
+        let mut position = board.cloned();
+        let mut colour = player;
+        let mut legal = |vertex: AnalysisVertex| {
+            let Some(point) = vertex.board_point(size) else {
+                return false;
+            };
+            let ok = position
+                .as_mut()
+                .is_none_or(|b| b.play(crate::Move { colour, point }).is_ok());
+            colour = colour.opponent();
+            ok
+        };
+        if !legal(self.vertex) {
+            return false;
+        }
+        if let Some((&first, rest)) = self.principal_variation.split_first()
+            && (first != self.vertex || !rest.iter().copied().all(legal))
+        {
+            self.principal_variation.clear();
+        }
+        true
+    }
 }
 
 /// Where the network and analysis configuration come from.
@@ -668,6 +893,7 @@ impl KataGoProcess {
         }
         let mut result = parse_analysis_response(line, request.board_size)?;
         if result.is_during_search { return Ok(None); }
+        result.check_position(request);
         result.warnings = warnings.remove(&request.id).unwrap_or_default();
         Ok(Some((request.id.clone(), AnalysisOutcome::Complete(result))))
     }
@@ -765,7 +991,7 @@ struct ProtocolResponse {
     turn_number: u32,
 
     #[serde(rename = "moveInfos")]
-    move_infos: Vec<ProtocolMoveInfo>,
+    move_infos: Vec<Box<serde_json::value::RawValue>>,
 
     #[serde(rename = "rootInfo")]
     root_info: ProtocolRootInfo,
@@ -783,7 +1009,7 @@ struct ProtocolMoveInfo {
 
     winrate: f64,
 
-    #[serde(default)]
+    #[serde(default, deserialize_with = "read_line")]
     pv: Vec<String>,
 }
 
@@ -915,39 +1141,31 @@ pub fn parse_analysis_response(json: &str, board_size: u8) -> Result<AnalysisRes
 
     let current_player = parse_colour(&response.root_info.current_player)?;
 
-    let candidates = response
-        .move_infos
-        .into_iter()
-        .map(|candidate| {
-            let vertex = parse_vertex(&candidate.vertex, board_size)?;
-
-            let principal_variation = candidate
-                .pv
-                .iter()
-                .map(|vertex| parse_vertex(vertex, board_size))
-                .collect::<Result<Vec<_>>>()?;
-
-            Ok(AnalysisCandidate {
-                vertex,
-                visits: candidate.visits,
-                score_lead: candidate.score_lead,
-                win_rate: candidate.winrate,
-                principal_variation,
-            })
-        })
-        .collect::<Result<Vec<_>>>()?;
-
-    Ok(AnalysisResult {
+    let mut result = AnalysisResult {
+        missing_preferences: Default::default(),
         id: response.id,
         turn_number: response.turn_number,
         current_player,
         score_lead: response.root_info.score_lead,
         win_rate: response.root_info.winrate,
         visits: response.root_info.visits,
-        candidates,
+        candidates: Vec::new(),
         is_during_search: response.is_during_search,
         warnings: Vec::new(),
-    })
+    };
+    result.decode_candidates(response.move_infos, |json| {
+        let candidate: ProtocolMoveInfo = serde_json::from_str(json).ok()?;
+        Some(AnalysisCandidate {
+            vertex: parse_vertex(&candidate.vertex, board_size).ok()?,
+            visits: candidate.visits,
+            score_lead: candidate.score_lead,
+            win_rate: candidate.winrate,
+            principal_variation: candidate.pv.iter().map(|v| parse_vertex(v, board_size))
+                .collect::<Result<Vec<_>>>().unwrap_or_default(),
+        })
+    });
+    result.validate_candidates(board_size, None);
+    Ok(result)
 }
 
 fn parse_colour(value: &str) -> Result<Colour> {
@@ -984,6 +1202,9 @@ fn parse_vertex(value: &str, board_size: u8) -> Result<AnalysisVertex> {
         .get(1..)
         .context("KataGo coordinate is not valid UTF-8 at row boundary")?;
 
+    if !row_text.bytes().all(|b| b.is_ascii_digit()) {
+        bail!("invalid KataGo coordinate {value:?}");
+    }
     let row = row_text
         .parse::<u8>()
         .with_context(|| format!("invalid KataGo coordinate {value:?}"))?;
@@ -1090,23 +1311,55 @@ mod tests {
     }
 
     #[test]
+    fn isolates_malformed_candidates_and_keeps_independent_rankings() -> Result<()> {
+        let mut response: serde_json::Value = serde_json::from_str(RESPONSE)?;
+        let good = response["moveInfos"][0].clone();
+        response["moveInfos"] = serde_json::json!([
+            {"move":"A1","visits":9,"scoreLead":0,"winrate":1.1},
+            good,
+            {"move":"A2","visits":0,"scoreLead":0,"winrate":0},
+            {"move":"A3","visits":1,"scoreLead":900,"winrate":1,"pv":["D4"]},
+            {"move":"A4","visits":1,"scoreLead":0,"winrate":0,"pv":["A4","I1"]},
+            {"move":"pass","visits":1,"scoreLead":-800,"winrate":0,"pv":42},
+            {"move":"D3","visits":1,"scoreLead":"bad","winrate":0},
+            good
+        ]);
+        let result = parse_analysis_response(&response.to_string(), 19)?;
+        assert_eq!(result.visits, 55);
+        assert_eq!(result.candidates.iter().map(|c| format_vertex(c.vertex, 19).unwrap())
+            .collect::<Vec<_>>(), ["Q16", "A3", "A4", "pass"]);
+        assert!(result.candidates[1..].iter().all(|c| c.principal_variation.is_empty()));
+        assert!(result.first_candidate().is_none());
+        assert!(result.missing_preferences.review);
+        assert!(result.missing_preferences.reply); // duplicate was last in the tie
+        assert_eq!(serde_json::from_value::<AnalysisResult>(serde_json::to_value(&result)?)?, result);
+
+        response["moveInfos"] = serde_json::json!([good, {"visits":9}, {"visits":1}]);
+        let tied = parse_analysis_response(&response.to_string(), 19)?;
+        assert!(tied.first_candidate().is_some());
+        assert!(!tied.missing_preferences.review);
+        assert!(tied.missing_preferences.reply);
+        response["moveInfos"] = serde_json::json!([good, {"visits":-1}]);
+        let unknown = parse_analysis_response(&response.to_string(), 19)?;
+        assert!(unknown.first_candidate().is_some());
+        assert!(unknown.missing_preferences.review && unknown.missing_preferences.reply);
+        let overflow = RESPONSE.replace("-0.385083483", "1e999");
+        assert!(parse_analysis_response(&overflow, 19)?.candidates.is_empty());
+        Ok(())
+    }
+
+    #[test]
     fn rejects_invalid_gtp_coordinate() {
         let response = RESPONSE.replace("\"Q16\"", "\"I16\"");
 
-        let error =
-            parse_analysis_response(&response, 19).expect_err("I is not a GTP board column");
-
-        assert!(error.to_string().contains("invalid KataGo coordinate"));
+        assert!(parse_analysis_response(&response, 19).unwrap().candidates.is_empty());
     }
 
     #[test]
     fn rejects_coordinate_outside_board() {
         let response = RESPONSE.replace("\"Q16\"", "\"T20\"");
 
-        let error =
-            parse_analysis_response(&response, 19).expect_err("coordinate must be on board");
-
-        assert!(error.to_string().contains("outside a 19x19 board"));
+        assert!(parse_analysis_response(&response, 19).unwrap().candidates.is_empty());
     }
     fn position_from_sgf(sgf: &str, move_number: usize) -> AnalysisPosition {
         let collection = crate::parse_collection(sgf.as_bytes()).expect("parse SGF");

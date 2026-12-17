@@ -20,7 +20,8 @@ An open finding is not an approved change or evidence of actual data loss.
 | Check managed move-file paths | P0-04 | Open |
 | Review atomic import publication | P0-05 | Accepted |
 | Select standard evidence and check requested batch settings | P1-04, P1-05 | Accepted |
-| Check thresholds, candidate choices and interpretation | P1-01 to P1-03, P1-06, P1-13 to P1-14 | Open |
+| Check thresholds, candidate choices and interpretation | P1-01 to P1-03, P1-06, P1-13 | Open |
+| Validate individual candidate evidence | P1-14 | Accepted |
 | Detect changed content at an existing source locator | P1-07 | Open |
 | Reject main-line setup edits in catalogue imports | P1-09 | Accepted |
 | Reject multi-game SGF collections in catalogue imports | P1-10 | Accepted |
@@ -36,6 +37,22 @@ Keep BQI research separate. No replacement calculation or retrospective
 rescoring has been approved. The existing packaging hold remains in force.
 
 ## Latest workflow update
+
+17 December 2026 — P1-14 accepted and implemented for review. One malformed
+candidate could block a position or supply an invalid comparison.
+[Individual checks](katago-integration.md#candidate-evidence) now isolate
+damaged moves and lines on receipt and when reading historical evidence.
+[Existing rankings](whole-game-analysis.md#candidate-ordering) remain distinct.
+A missing leader leaves the corresponding preference unavailable. Checkpoint
+promotion preserves the original payload. Root checks, scoring, selection,
+budgets and schema are unchanged.
+
+Disposable tests covered mixed candidates, invalid lines, ranking ties,
+historical rows, focused results, reports and checkpoint recovery. The
+focused core run passed 71 tests with one real-engine test ignored. Three
+Qt coordinate and continuation tests passed. Qt 6
+lint, the release desktop build and diff checks passed. The build reported
+an unrelated unused import in `joseki_model.rs`.
 
 17 December 2026 — P1-04 and P1-05 revised for review. Acceptance testing
 found strict matching excluded 82 of 132 games from Trends and all 20 recent

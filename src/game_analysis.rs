@@ -163,7 +163,7 @@ pub struct GameAnalysis {
     pub request: AnalysisRequest,
     pub provenance: Provenance,
     pub results: Vec<AnalysisResult>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "read_refinements")]
     pub refinements: Vec<CandidateRefinement>,
     /// None is a complete-game run; Some searches only this recorded position.
     #[serde(default)]
@@ -177,7 +177,20 @@ pub struct CandidateRefinement {
     pub provenance: Provenance,
 }
 
+fn read_refinements<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<CandidateRefinement>, D::Error> {
+    let rows = Vec::<Box<serde_json::value::RawValue>>::deserialize(d)?;
+    Ok(rows.iter().filter_map(|row| serde_json::from_str(row.get()).ok()).collect())
+}
+
 impl GameAnalysis {
+    pub(crate) fn validate_candidates(&mut self) {
+        self.request.check_results(&mut self.results);
+        self.refinements.retain_mut(|r| {
+            let Some(root) = self.results.iter().find(|p| p.turn_number == r.turn) else { return false };
+            r.candidate.validate(self.request.board_size, self.request.board_at(r.turn).as_ref(), root.current_player)
+        });
+    }
+
     pub fn total(&self) -> usize { if self.focus_turn.is_some() { 1 } else { self.request.moves.len() + 1 } }
     pub fn complete(&self) -> bool { self.results.len() == self.total() }
     fn next_turn(&self) -> usize { self.focus_turn.map(|t| t as usize).unwrap_or(self.results.len()) }
@@ -393,9 +406,16 @@ impl AnalysisStore {
             if run.focus_turn.is_some() && turn > 0 { bail!("Invalid saved single-position analysis"); }
             validate_result(&run.request, run.focus_turn.map(|t| t as usize).unwrap_or(turn), result)?;
         }
-        let mut query = self.db.prepare("SELECT result FROM analysis_candidates WHERE run_id=?1 ORDER BY turn,vertex")?;
-        let rows = query.query_map([&run.run_id], |r| r.get::<_, String>(0))?;
-        for row in rows { run.refinements.push(serde_json::from_str(&row?)?); }
+        let mut query = self.db.prepare("SELECT turn,vertex,result FROM analysis_candidates WHERE run_id=?1 ORDER BY turn,vertex")?;
+        let mut rows = query.query([&run.run_id])?;
+        while let Some(row) = rows.next()? {
+            let (Ok(turn), Ok(vertex), Ok(json)) = (row.get::<_, u32>(0), row.get::<_, String>(1), row.get::<_, String>(2)) else { continue };
+            let Ok(refinement) = serde_json::from_str::<CandidateRefinement>(&json) else { continue };
+            if refinement.turn == turn && serde_json::from_str(&vertex).ok() == Some(refinement.candidate.vertex) {
+                run.refinements.push(refinement);
+            }
+        }
+        run.validate_candidates();
         Ok(run)
     }
     /// Record the engine's reported version in a saved run's header. Only the
@@ -476,7 +496,9 @@ impl AnalysisStore {
     pub fn save_position(&self, run: &GameAnalysis, result: &AnalysisResult) -> Result<()> {
         if run.complete() { bail!("Analysis is already complete"); }
         validate_result(&run.request, run.next_turn(), result)?;
-        self.db.execute("INSERT INTO analysis_positions VALUES (?1,?2,?3)", params![run.run_id, result.turn_number, serde_json::to_string(result)?])?;
+        let mut result = result.clone();
+        result.check_position(&run.request);
+        self.db.execute("INSERT INTO analysis_positions VALUES (?1,?2,?3)", params![run.run_id, result.turn_number, serde_json::to_string(&result)?])?;
         Ok(())
     }
 
@@ -489,7 +511,8 @@ impl AnalysisStore {
         for row in rows {
             let (turn, json) = row?;
             let turn = turn as usize;
-            let result: AnalysisResult = serde_json::from_str(&json)?;
+            let mut result: AnalysisResult = serde_json::from_str(&json)?;
+            result.check_position(&run.request);
             validate_result(&run.request, turn, &result)?;
             if run.complete() || turn < run.next_turn() || run.focus_turn.is_some_and(|focus| turn != focus as usize) {
                 bail!("Invalid pending analysis at position {turn}");
@@ -505,7 +528,8 @@ impl AnalysisStore {
         pending: &mut BTreeMap<usize, AnalysisResult>, incoming: Option<AnalysisResult>,
     ) -> Result<()> {
         let tx = self.db.unchecked_transaction()?;
-        if let Some(result) = incoming {
+        if let Some(mut result) = incoming {
+            result.check_position(&run.request);
             let turn = result.turn_number as usize;
             validate_result(&run.request, turn, &result)?;
             if run.complete() || turn < run.next_turn() || pending.contains_key(&turn)
@@ -520,8 +544,9 @@ impl AnalysisStore {
         for offset in 0..run.total().saturating_sub(run.results.len()) {
             let turn = run.next_turn() + offset;
             let Some(result) = pending.get(&turn) else { break; };
-            tx.execute("INSERT INTO analysis_positions VALUES (?1,?2,?3)",
-                params![run.run_id, result.turn_number, serde_json::to_string(result)?])?;
+            // Promote the original payload, even when a historical candidate was filtered on read.
+            tx.execute("INSERT INTO analysis_positions SELECT run_id,turn,result FROM analysis_position_inbox WHERE run_id=?1 AND turn=?2",
+                params![run.run_id, result.turn_number])?;
             tx.execute("DELETE FROM analysis_position_inbox WHERE run_id=?1 AND turn=?2", params![run.run_id, result.turn_number])?;
             promoted.push(turn);
         }
@@ -552,7 +577,7 @@ fn candidate_request(run: &GameAnalysis, turn: u32, vertex: crate::katago::Analy
 fn candidate_from_reply(turn: u32, vertex: crate::katago::AnalysisVertex, result: &AnalysisResult,
     provenance: Provenance) -> CandidateRefinement {
     let mut line = vec![vertex];
-    if let Some(reply) = result.candidates.iter().max_by_key(|c| c.visits) {
+    if !result.missing_preferences.reply && let Some(reply) = result.candidates.iter().max_by_key(|c| c.visits) {
         if reply.principal_variation.is_empty() { line.push(reply.vertex); }
         else { line.extend_from_slice(&reply.principal_variation); }
     }
@@ -616,7 +641,10 @@ pub fn analyse_candidate_with(run_id: &str, turn: u32, vertex: crate::katago::An
     };
     validate_result(&request, request.moves.len(), &result)?;
     if stop.load(Ordering::Relaxed) { bail!("Candidate analysis stopped; previous results retained"); }
-    let refinement = candidate_from_reply(turn, vertex, &result, identified.provenance);
+    let mut refinement = candidate_from_reply(turn, vertex, &result, identified.provenance);
+    if !refinement.candidate.validate(request.board_size, request.board_at(turn).as_ref(), result.current_player.opponent()) {
+        bail!("Invalid candidate analysis");
+    }
     store.save_candidate(&run, &refinement)?;
     run.refinements.retain(|r| !(r.turn == turn && r.candidate.vertex == vertex));
     run.refinements.push(refinement);
@@ -762,12 +790,62 @@ pub(crate) mod tests {
              moves: vec![AnalysisMove { colour: Colour::Black, vertex: AnalysisVertex::Pass }, AnalysisMove { colour: Colour::White, vertex: AnalysisVertex::Pass }], max_visits: 10 })
     }
     fn result(turn: u32, score: f64) -> AnalysisResult {
-        AnalysisResult { id: "test".into(), turn_number: turn, current_player: if turn % 2 == 0 { Colour::Black } else { Colour::White }, score_lead: score, win_rate: 0.5, visits: 10, candidates: vec![], is_during_search: false, warnings: vec![] }
+        AnalysisResult { missing_preferences: Default::default(), id: "test".into(), turn_number: turn, current_player: if turn % 2 == 0 { Colour::Black } else { Colour::White }, score_lead: score, win_rate: 0.5, visits: 10, candidates: vec![], is_during_search: false, warnings: vec![] }
     }
     fn pass_candidate() -> crate::katago::AnalysisCandidate {
         crate::katago::AnalysisCandidate { vertex: AnalysisVertex::Pass, visits: 1,
             score_lead: -2.0, win_rate: 0.4, principal_variation: vec![AnalysisVertex::Pass] }
     }
+    #[test]
+    fn historical_candidate_damage_is_local_and_preserved_through_promotion() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let (config, mut request) = fixture(temp.path());
+        let point = |x| AnalysisVertex::Point(crate::katago::AnalysisPoint { x, y: 0 });
+        request.moves[0].vertex = point(0);
+        let store = AnalysisStore::open(&temp.path().join("test.sqlite3"))?;
+        let mut run = store.restore(prepare(request, "Test".into(), &config, &AtomicBool::new(false))?)?;
+        let mut saved = serde_json::json!(result(1, 3.0));
+        let mut occupied = pass_candidate();
+        occupied.vertex = point(0);
+        occupied.visits = 50;
+        let mut alternative = pass_candidate();
+        alternative.principal_variation.push(point(0));
+        let mut outside = pass_candidate();
+        outside.vertex = point(19);
+        saved["candidates"] = serde_json::json!([occupied, {"visits":2}, alternative, outside]);
+        let original = saved.to_string();
+        store.db.execute("INSERT INTO analysis_position_inbox VALUES (?1,1,?2)", params![run.run_id, original])?;
+        let mut pending = store.completed_ahead(&run)?;
+        assert_eq!(pending[&1].candidates, [crate::AnalysisCandidate {
+            principal_variation: vec![], ..pass_candidate()
+        }]);
+        let mut first = result(0, 2.0);
+        let mut invalid = pass_candidate();
+        invalid.score_lead = f64::INFINITY;
+        first.candidates = vec![invalid, pass_candidate()];
+        store.checkpoint_reply(&mut run, &mut pending, Some(first))?;
+        let reply = &run.results[1];
+        assert!(reply.first_candidate().is_none() && reply.missing_preferences.review);
+        let refinement = candidate_from_reply(0, point(0), reply, run.provenance.clone());
+        assert_eq!(refinement.candidate.principal_variation, [point(0)]);
+        store.save_candidate(&run, &refinement)?;
+        let mut bad = refinement.clone();
+        bad.candidate.vertex = AnalysisVertex::Pass;
+        bad.candidate.win_rate = -0.1;
+        store.save_candidate(&run, &bad)?;
+        store.db.execute("INSERT INTO analysis_candidates VALUES (?1,1,'bad','{')", [&run.run_id])?;
+        let loaded = store.load(&run.run_id)?;
+        assert_eq!(loaded.results, run.results);
+        assert_eq!(loaded.results[0].candidates, [pass_candidate()]);
+        assert!(loaded.results[0].first_candidate().is_none());
+        assert_eq!(loaded.refinements.len(), 1);
+        assert_eq!(loaded.refinements[0].candidate, refinement.candidate);
+        let stored: String = store.db.query_row("SELECT result FROM analysis_positions WHERE turn=1", [], |r| r.get(0))?;
+        assert_eq!(stored, original);
+        assert_eq!(store.db.query_row("SELECT count(*) FROM analysis_candidates", [], |r| r.get::<_, i64>(0))?, 3);
+        Ok(())
+    }
+
     #[test]
     fn decisions_keep_player_perspective_and_already_unlikely_context() -> Result<()> {
         let temp = tempfile::tempdir()?;
