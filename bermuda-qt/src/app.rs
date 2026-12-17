@@ -5515,7 +5515,7 @@ fn load_game_document(project_path: &str, game_id: i64) -> Result<LoadedDocument
     let original_sgf_path = store.original_sgf_path(game_id).map_err(|error| error.to_string())?
         .map(|path| path.to_string_lossy().into_owned());
 
-    let mut record = store.load(game_id).map_err(|error| error.to_string())?;
+    let mut record = store.load(game_id).map_err(|error| format!("{error:#}"))?;
     record.metadata.black_player = game.black_player.clone();
     record.metadata.white_player = game.white_player.clone();
     record.metadata.black_rank = game.black_rank.clone();

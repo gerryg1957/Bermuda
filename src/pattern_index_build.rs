@@ -11,7 +11,6 @@ use std::{
 use crate::{
     pattern_index_format::{PATTERN_INDEX_FORMAT_VERSION, encode_game_block},
     project::Project,
-    read_move_file,
 };
 
 pub const PATTERN_INDEX_FILENAME: &str = "pattern-positions-v1.bin";
@@ -95,6 +94,7 @@ where
     let started = Instant::now();
 
     let indexer = project.position_indexer()?;
+    let root = indexer.database_root();
     let games = indexer.games()?;
 
     let index_path = project.indexes_path().join(PATTERN_INDEX_FILENAME);
@@ -135,8 +135,7 @@ where
         let encoded = chunk
             .par_iter()
             .map(|game| {
-                let record = read_move_file(&game.move_file)
-                    .with_context(|| format!("reading {}", game.move_file.display()))?;
+                let record = game.read(root)?;
 
                 let position_count = record.moves.len().saturating_add(1);
 

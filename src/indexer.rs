@@ -7,8 +7,8 @@ use crate::database;
 use crate::game_store::{load_game_record, load_position_at, load_positions};
 use crate::project::Project;
 use crate::{
-    Colour, GameRecord, PatternTransformation, PositionOccurrence, PositionState, position_stream,
-    read_move_file, transformed_position_fingerprint,
+    Colour, GameRecord, PatternTransformation, PositionOccurrence, PositionState, managed_moves,
+    position_stream, transformed_position_fingerprint,
 };
 use anyhow::{Context, Result, bail};
 use rusqlite::{Connection, params};
@@ -79,23 +79,19 @@ pub struct PositionIndexer {
     connection: Connection,
 }
 
-pub(crate) fn replay_game_for_index(game: &GameToIndex) -> Result<IndexedPositionStream> {
-    if !game.move_file.is_file() {
-        bail!(
-            "move file for game {} does not exist: {}",
-            game.game_id,
-            game.move_file.display()
-        );
+impl GameToIndex {
+    // Worker threads receive paths derived from the catalogue hash in query_games.
+    pub(crate) fn read(&self, root: &Path) -> Result<GameRecord> {
+        managed_moves::read(root, &self.move_file)
+            .with_context(|| format!("reading move file for game {}", self.game_id))
     }
+}
 
-    let record = read_move_file(&game.move_file).with_context(|| {
-        format!(
-            "reading move file for game {} from {}",
-            game.game_id,
-            game.move_file.display()
-        )
-    })?;
-
+pub(crate) fn replay_game_for_index(
+    root: &Path,
+    game: &GameToIndex,
+) -> Result<IndexedPositionStream> {
+    let record = game.read(root)?;
     let occurrences = position_stream(&record)
         .with_context(|| format!("building position stream for game {}", game.game_id))?;
 
@@ -133,7 +129,14 @@ impl PositionIndexer {
     /// subsequent position reached during the game. This method is primarily
     /// used when building or rebuilding the position index.
     pub fn replay_game(&self, game: &GameToIndex) -> Result<IndexedPositionStream> {
-        replay_game_for_index(game)
+        // GameToIndex has public fields. Only open the catalogue-derived path.
+        let current = self.game_by_id(game.game_id)?;
+        anyhow::ensure!(
+            game == &current,
+            "Unexpected move path for game {}",
+            game.game_id
+        );
+        replay_game_for_index(&self.database_root, &current)
     }
 
     /// Builds or rebuilds the position index for a single game.
@@ -238,11 +241,9 @@ impl PositionIndexer {
     /// This is a convenience wrapper around [`Self::index_game`] for callers
     /// that do not already have a [`GameToIndex`] value.
     pub fn index_game_by_id(&mut self, game_id: i64, index_version: i64) -> Result<usize> {
-        let game = self
-            .game_by_id(game_id)?
-            .with_context(|| format!("game {game_id} does not exist"))?;
-
-        self.index_game(&game, index_version)
+        let game = self.game_by_id(game_id)?;
+        let stream = replay_game_for_index(&self.database_root, &game)?;
+        self.index_stream(&stream, index_version)
     }
 
     /// Replays a database game and returns every indexed position.
@@ -378,26 +379,39 @@ impl PositionIndexer {
         Ok(matches)
     }
 
-    fn game_by_id(&self, game_id: i64) -> Result<Option<GameToIndex>> {
-        use rusqlite::OptionalExtension;
-
-        self.connection
-            .query_row(
-                "SELECT id, move_file FROM games WHERE id = ?1",
-                [game_id],
-                |row| {
-                    let id: i64 = row.get(0)?;
-                    let relative_move_file: String = row.get(1)?;
-
-                    Ok(GameToIndex {
-                        game_id: id,
-                        move_file: self.database_root.join(relative_move_file),
-                    })
-                },
-            )
-            .optional()
-            .context("reading game from database")
+    pub(crate) fn database_root(&self) -> &Path {
+        &self.database_root
     }
+
+    fn query_games(&self, sql: &str, params: impl rusqlite::Params) -> Result<Vec<GameToIndex>> {
+        let mut statement = self.connection.prepare(sql)?;
+        let mut rows = statement.query(params)?;
+        let mut games = Vec::new();
+        while let Some(row) = rows.next()? {
+            let game_id = row.get(0)?;
+            let hash = row
+                .get(1)
+                .with_context(|| format!("Reading canonical hash for game {game_id}"))?;
+            let stored: String = row.get(2)?;
+            let relative = managed_moves::stored_path(&hash, &stored)
+                .with_context(|| format!("Checking managed move path for game {game_id}"))?;
+            games.push(GameToIndex {
+                game_id,
+                move_file: self.database_root.join(relative),
+            });
+        }
+        Ok(games)
+    }
+
+    fn game_by_id(&self, game_id: i64) -> Result<GameToIndex> {
+        self.query_games(
+            "SELECT id, canonical_hash, move_file FROM games WHERE id = ?1",
+            [game_id],
+        )?
+        .pop()
+        .with_context(|| format!("game {game_id} does not exist"))
+    }
+
     /// Returns the IDs of every game in the project.
     pub fn game_ids(&self) -> Result<Vec<i64>> {
         let mut statement = self
@@ -429,37 +443,10 @@ impl PositionIndexer {
     /// This performs one database query so callers that process the complete
     /// corpus do not need a separate SQLite lookup for every game.
     pub fn games(&self) -> Result<Vec<GameToIndex>> {
-        let mut statement = self
-            .connection
-            .prepare(
-                r#"
-            SELECT id, move_file
-            FROM games
-            ORDER BY id
-            "#,
-            )
-            .context("preparing game query")?;
-
-        let rows = statement
-            .query_map([], |row| {
-                let game_id: i64 = row.get(0)?;
-                let relative_move_file: String = row.get(1)?;
-                Ok((game_id, relative_move_file))
-            })
-            .context("querying games")?;
-
-        let mut games = Vec::new();
-
-        for row in rows {
-            let (game_id, relative_move_file) = row.context("reading game")?;
-
-            games.push(GameToIndex {
-                game_id,
-                move_file: self.database_root.join(relative_move_file),
-            });
-        }
-
-        Ok(games)
+        self.query_games(
+            "SELECT id, canonical_hash, move_file FROM games ORDER BY id",
+            [],
+        )
     }
 
     /// Returns the games eligible for a project-wide pattern search.
@@ -478,12 +465,11 @@ impl PositionIndexer {
             return self.games();
         }
 
-        let mut statement = self
-            .connection
-            .prepare(
-                r#"
+        self.query_games(
+            r#"
                 SELECT
                     g.id,
+                    g.canonical_hash,
                     g.move_file
                 FROM games AS g
                 WHERE NOT EXISTS (
@@ -496,29 +482,8 @@ impl PositionIndexer {
                 )
                 ORDER BY g.id
                 "#,
-            )
-            .context("preparing pattern-search game query")?;
-
-        let rows = statement
-            .query_map([], |row| {
-                let game_id: i64 = row.get(0)?;
-                let relative_move_file: String = row.get(1)?;
-                Ok((game_id, relative_move_file))
-            })
-            .context("querying pattern-search games")?;
-
-        let mut games = Vec::new();
-
-        for row in rows {
-            let (game_id, relative_move_file) = row.context("reading pattern-search game")?;
-
-            games.push(GameToIndex {
-                game_id,
-                move_file: self.database_root.join(relative_move_file),
-            });
-        }
-
-        Ok(games)
+            [],
+        )
     }
 
     /// Returns the games that require indexing for the specified index version.
@@ -526,12 +491,11 @@ impl PositionIndexer {
     /// Games already indexed at the requested version are excluded from the
     /// returned list.
     pub fn games_to_index(&self, index_version: i64) -> Result<Vec<GameToIndex>> {
-        let mut statement = self
-            .connection
-            .prepare(
-                r#"
+        self.query_games(
+            r#"
                 SELECT
                     games.id,
+                    games.canonical_hash,
                     games.move_file
                 FROM games
                 LEFT JOIN indexed_games
@@ -540,28 +504,8 @@ impl PositionIndexer {
                 WHERE indexed_games.game_id IS NULL
                 ORDER BY games.id
                 "#,
-            )
-            .context("preparing unindexed-games query")?;
-
-        let rows = statement
-            .query_map([index_version], |row| {
-                let game_id: i64 = row.get(0)?;
-                let relative_move_file: String = row.get(1)?;
-
-                Ok(GameToIndex {
-                    game_id,
-                    move_file: self.database_root.join(relative_move_file),
-                })
-            })
-            .context("querying games awaiting position indexing")?;
-
-        let mut games = Vec::new();
-
-        for row in rows {
-            games.push(row.context("reading game awaiting position indexing")?);
-        }
-
-        Ok(games)
+            [index_version],
+        )
     }
 
     /// Returns the number of games that require indexing.
@@ -872,8 +816,8 @@ mod tests {
         (temporary, root)
     }
 
-    fn insert_game(connection: &Connection, id: i64, move_file: &str) {
-        let hash = vec![id as u8; 32];
+    fn insert_game(connection: &Connection, id: i64, hash: [u8; 32]) {
+        let move_file = managed_moves::relative_path(&hash);
 
         connection
             .execute(
@@ -887,18 +831,12 @@ mod tests {
                 )
                 VALUES (?1, ?2, 19, 100, ?3)
                 "#,
-                params![id, hash, move_file],
+                params![id, hash, move_file.to_str().unwrap()],
             )
             .expect("insert test game");
     }
 
-    fn write_test_move_file(root: &Path, relative_path: &str, moves: Vec<Move>) {
-        let absolute_path = root.join(relative_path);
-
-        if let Some(parent) = absolute_path.parent() {
-            std::fs::create_dir_all(parent).expect("create move-file directory");
-        }
-
+    fn insert_test_moves(connection: &Connection, root: &Path, moves: Vec<Move>) {
         let record = GameRecord {
             board_size: 19,
             setup: Vec::new(),
@@ -916,6 +854,10 @@ mod tests {
             },
         };
 
+        let hash = crate::canonical_hash(&record).unwrap();
+        insert_game(connection, 1, hash);
+        let absolute_path = root.join(managed_moves::relative_path(&hash));
+        std::fs::create_dir_all(absolute_path.parent().unwrap()).unwrap();
         write_move_file(&absolute_path, &record).expect("write test move file");
     }
 
@@ -924,8 +866,8 @@ mod tests {
         let (_temporary, root) = create_test_database();
         let connection = database::open(&root).expect("open test database");
 
-        insert_game(&connection, 2, "games/bb/test-two.moves");
-        insert_game(&connection, 1, "games/aa/test-one.moves");
+        insert_game(&connection, 2, [2; 32]);
+        insert_game(&connection, 1, [1; 32]);
 
         drop(connection);
 
@@ -936,7 +878,10 @@ mod tests {
         assert_eq!(games[0].game_id, 1);
         assert_eq!(games[1].game_id, 2);
 
-        assert_eq!(games[0].move_file, root.join("games/aa/test-one.moves"));
+        assert_eq!(
+            games[0].move_file,
+            root.join(managed_moves::relative_path(&[1; 32]))
+        );
     }
 
     #[test]
@@ -944,8 +889,8 @@ mod tests {
         let (_temporary, root) = create_test_database();
         let connection = database::open(&root).expect("open test database");
 
-        insert_game(&connection, 1, "games/aa/even.moves");
-        insert_game(&connection, 2, "games/bb/handicap.moves");
+        insert_game(&connection, 1, [1; 32]);
+        insert_game(&connection, 2, [2; 32]);
 
         connection
             .execute_batch(
@@ -1015,8 +960,8 @@ mod tests {
         let (_temporary, root) = create_test_database();
         let connection = database::open(&root).expect("open test database");
 
-        insert_game(&connection, 1, "games/aa/test-one.moves");
-        insert_game(&connection, 2, "games/bb/test-two.moves");
+        insert_game(&connection, 1, [1; 32]);
+        insert_game(&connection, 2, [2; 32]);
 
         connection
             .execute(
@@ -1041,7 +986,7 @@ mod tests {
             games,
             vec![GameToIndex {
                 game_id: 2,
-                move_file: root.join("games/bb/test-two.moves"),
+                move_file: root.join(managed_moves::relative_path(&[2; 32])),
             }]
         );
 
@@ -1053,7 +998,7 @@ mod tests {
         let (_temporary, root) = create_test_database();
         let connection = database::open(&root).expect("open test database");
 
-        insert_game(&connection, 1, "games/aa/test-one.moves");
+        insert_game(&connection, 1, [1; 32]);
 
         connection
             .execute(
@@ -1082,11 +1027,9 @@ mod tests {
         let (_temporary, root) = create_test_database();
         let connection = database::open(&root).expect("open test database");
 
-        insert_game(&connection, 1, "games/aa/test-one.moves");
-
-        write_test_move_file(
+        insert_test_moves(
+            &connection,
             &root,
-            "games/aa/test-one.moves",
             vec![
                 Move {
                     colour: Colour::Black,
@@ -1113,11 +1056,9 @@ mod tests {
         let (_temporary, root) = create_test_database();
         let connection = database::open(&root).expect("open test database");
 
-        insert_game(&connection, 1, "games/aa/test-one.moves");
-
-        write_test_move_file(
+        insert_test_moves(
+            &connection,
             &root,
-            "games/aa/test-one.moves",
             vec![Move {
                 colour: Colour::Black,
                 point: Some(3 * 19 + 3),
@@ -1138,11 +1079,9 @@ mod tests {
         let (_temporary, root) = create_test_database();
         let connection = database::open(&root).expect("open test database");
 
-        insert_game(&connection, 1, "games/aa/test-one.moves");
-
-        write_test_move_file(
+        insert_test_moves(
+            &connection,
             &root,
-            "games/aa/test-one.moves",
             vec![
                 Move {
                     colour: Colour::Black,
@@ -1197,11 +1136,9 @@ mod tests {
         let (_temporary, root) = create_test_database();
         let connection = database::open(&root).expect("open test database");
 
-        insert_game(&connection, 1, "games/aa/test-one.moves");
-
-        write_test_move_file(
+        insert_test_moves(
+            &connection,
             &root,
-            "games/aa/test-one.moves",
             vec![Move {
                 colour: Colour::Black,
                 point: Some(3 * 19 + 3),
@@ -1243,8 +1180,7 @@ mod tests {
         let (_temporary, root) = create_test_database();
         let connection = database::open(&root).expect("open test database");
 
-        insert_game(&connection, 1, "games/aa/test-one.moves");
-        write_test_move_file(&root, "games/aa/test-one.moves", Vec::new());
+        insert_test_moves(&connection, &root, Vec::new());
 
         drop(connection);
 
@@ -1262,11 +1198,9 @@ mod tests {
         let (_temporary, root) = create_test_database();
         let connection = database::open(&root).expect("open test database");
 
-        insert_game(&connection, 1, "games/aa/test-one.moves");
-
-        write_test_move_file(
+        insert_test_moves(
+            &connection,
             &root,
-            "games/aa/test-one.moves",
             vec![
                 Move {
                     colour: Colour::Black,
@@ -1301,11 +1235,9 @@ mod tests {
         let (_temporary, root) = create_test_database();
         let connection = database::open(&root).expect("open test database");
 
-        insert_game(&connection, 1, "games/aa/test-one.moves");
-
-        write_test_move_file(
+        insert_test_moves(
+            &connection,
             &root,
-            "games/aa/test-one.moves",
             vec![
                 Move {
                     colour: Colour::Black,
@@ -1351,7 +1283,7 @@ mod tests {
         let (_temporary, root) = create_test_database();
         let connection = database::open(&root).expect("open test database");
 
-        insert_game(&connection, 1, "games/missing.moves");
+        insert_game(&connection, 1, [1; 32]);
 
         drop(connection);
 
@@ -1378,7 +1310,7 @@ mod tests {
     fn sqlite_finalisation_interrupt_rolls_back_and_connection_remains_usable() -> Result<()> {
         let (_temporary, root) = create_test_database();
         let indexer = PositionIndexer::open(&root)?;
-        insert_game(&indexer.connection, 1, "games/test.moves");
+        insert_game(&indexer.connection, 1, [1; 32]);
         indexer.begin_bulk_position_index_build()?;
         // Enough rows to invoke SQLite's progress callback during CREATE INDEX.
         indexer.connection.execute_batch(

@@ -32,7 +32,10 @@ pub enum MoveFileError {
 }
 
 pub fn write_move_file(path: impl AsRef<Path>, record: &GameRecord) -> Result<(), MoveFileError> {
-    let file = File::create(path)?;
+    write_record(File::create(path)?, record)
+}
+
+pub(crate) fn write_record(file: File, record: &GameRecord) -> Result<(), MoveFileError> {
     let mut writer = BufWriter::new(file);
     writer.write_all(MAGIC)?;
     write_u16(&mut writer, VERSION)?;

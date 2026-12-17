@@ -1,12 +1,11 @@
 use anyhow::{Context, Result, bail};
 
 use crate::{
-    GameRecord, canonical_hash, canonical_hash_hex, database, extract_main_variation, game,
+    GameRecord, canonical_hash, database, extract_main_variation, game,
     game_date::{normalise_played_date, played_date_sort_key},
-    parse_collection,
+    managed_moves, parse_collection,
     player_catalogue::{PlayerCatalogue, resolve_player_identity_in_transaction},
     project::Project,
-    write_move_file,
 };
 
 #[cfg(test)]
@@ -122,9 +121,7 @@ impl Importer {
 
         let canonical_hash = canonical_hash(record).context("computing canonical game hash")?;
 
-        let canonical_hex = canonical_hash_hex(record).context("formatting canonical game hash")?;
-
-        let relative_move_file = move_file_path(&canonical_hex);
+        let relative_move_file = managed_moves::relative_path(&canonical_hash);
         let absolute_move_file = self.database_root.join(&relative_move_file);
 
         let transaction = self
@@ -156,13 +153,8 @@ impl Importer {
             Some(game_id) => (game_id, false),
 
             None => {
-                if let Some(parent) = absolute_move_file.parent() {
-                    fs::create_dir_all(parent)
-                        .with_context(|| format!("creating game directory {}", parent.display()))?;
-                }
-
-                write_move_file(&absolute_move_file, record)
-                    .with_context(|| format!("writing {}", absolute_move_file.display()))?;
+                managed_moves::ensure_unclaimed(&transaction, &relative_move_file)?;
+                managed_moves::create_or_reuse(&self.database_root, &relative_move_file, record)?;
 
                 let game_id =
                     insert_game(&transaction, &canonical_hash, record, &relative_move_file)?;
@@ -204,15 +196,6 @@ impl Importer {
             Ok(ImportOutcome::AddedSource { game_id })
         }
     }
-}
-
-pub(crate) fn move_file_path(canonical_hex: &str) -> PathBuf {
-    debug_assert!(canonical_hex.len() >= 4);
-
-    PathBuf::from("games")
-        .join(&canonical_hex[0..2])
-        .join(&canonical_hex[2..4])
-        .join(format!("{canonical_hex}.moves"))
 }
 
 fn find_or_create_source(transaction: &Transaction<'_>, name: &str, version: &str) -> Result<i64> {
@@ -430,14 +413,16 @@ mod tests {
 
     #[test]
     fn move_files_use_hash_subdirectories() {
-        let hash = "bf2f065bd025ad7d31e76249b4cb0d63ec92dc6bd76709661a8454fef743fa80";
+        let mut hash = [0; 32];
+        hash[..2].copy_from_slice(&[0xbf, 0x2f]);
+        let hex = format!("bf2f{}", "00".repeat(30));
 
         assert_eq!(
-            move_file_path(hash),
+            managed_moves::relative_path(&hash),
             PathBuf::from("games")
                 .join("bf")
                 .join("2f")
-                .join(format!("{hash}.moves"))
+                .join(format!("{hex}.moves"))
         );
     }
 

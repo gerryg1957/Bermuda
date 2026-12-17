@@ -19,6 +19,7 @@ pub mod index_build;
 pub mod indexer;
 pub mod katago;
 pub mod katago_worker;
+mod managed_moves;
 pub mod move_file;
 pub mod occurrence_context;
 pub mod pattern;

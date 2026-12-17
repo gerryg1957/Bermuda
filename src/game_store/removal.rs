@@ -1,13 +1,10 @@
 //! The catalogue commit is the point of no return. Record unfinished work in
 //! that commit, then repeat it by canonical identity, never by reusable row ID.
 use super::GameStore;
-use crate::{canonical_hash, importer::move_file_path, personal_batch, read_move_file};
+use crate::{managed_moves, personal_batch};
 use anyhow::{Context, Result, ensure};
 use rusqlite::{OptionalExtension, TransactionBehavior};
-use std::{
-    fs,
-    path::{Path, PathBuf},
-};
+use std::{fs, path::Path};
 
 #[derive(Debug)]
 pub enum RemovalOutcome {
@@ -73,24 +70,13 @@ impl GameStore {
             }
         };
 
-        let (hash, stored): ([u8; 32], String) = tx
-            .query_row(
-                "SELECT canonical_hash, move_file FROM games WHERE id=?1",
-                [game_id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()?
-            .with_context(|| format!("game {game_id} does not exist"))?;
-        let path = managed_path(&self.database_root, &hash)?;
+        let (hash, relative) = super::game_move_file(&tx, game_id)?;
         ensure!(
-            Path::new(&stored) == path.strip_prefix(&self.database_root)?,
-            "Unexpected move path for game {game_id}"
+            relative == managed_moves::relative_path(&hash),
+            "Cannot remove legacy flat move file for game {game_id}"
         );
-        ensure!(
-            check_file(&path, &hash).context("Checking managed move file before removal")?,
-            "Missing managed move file before removal: {}",
-            path.display()
-        );
+        managed_moves::read(&self.database_root, &self.database_root.join(&relative))
+            .context("Checking managed move file before removal")?;
 
         let queued = match &self.project {
             Some(project) => personal_batch::prune_game(project, &hash, false)
@@ -110,6 +96,8 @@ impl GameStore {
             tx.execute("DELETE FROM games WHERE id=?1", [game_id])? == 1,
             "game {game_id} disappeared during removal"
         );
+        // A second row can claim the same file using the other separator.
+        managed_moves::ensure_unclaimed(&tx, &relative)?;
         tx.commit().context("Committing game removal")
     }
 
@@ -161,15 +149,10 @@ impl GameStore {
 }
 
 fn remove_file(tx: &rusqlite::Transaction<'_>, root: &Path, hash: &[u8; 32]) -> Result<()> {
-    let path = managed_path(root, hash)?;
-    let relative = path.strip_prefix(root)?;
-    ensure!(
-        !tx.prepare("SELECT 1 FROM games WHERE move_file=?1")?
-            .exists([relative.to_string_lossy().as_ref()])?,
-        "Another game references {}",
-        path.display()
-    );
-    if check_file(&path, hash)? {
+    let relative = managed_moves::relative_path(hash);
+    managed_moves::ensure_unclaimed(tx, &relative)?;
+    let path = root.join(relative);
+    if managed_moves::read_if_present(root, &path)?.is_some() {
         fs::remove_file(&path).with_context(|| format!("Could not remove {}", path.display()))?;
     }
     // Retry the directory sync even after interruption between unlink and sync.
@@ -180,40 +163,6 @@ fn remove_file(tx: &rusqlite::Transaction<'_>, root: &Path, hash: &[u8; 32]) -> 
             .context("Syncing move directory")?;
     }
     Ok(())
-}
-
-// Never store an arbitrary path as deferred authority to delete a file.
-fn managed_path(root: &Path, hash: &[u8; 32]) -> Result<PathBuf> {
-    let hex: String = hash.iter().map(|b| format!("{b:02x}")).collect();
-    let mut path = root.to_owned();
-    for part in move_file_path(&hex).iter() {
-        path.push(part);
-        match fs::symlink_metadata(&path) {
-            Ok(meta) => ensure!(
-                !meta.is_symlink(),
-                "Unexpected symlink at {}",
-                path.display()
-            ),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
-            Err(e) => return Err(e.into()),
-        }
-    }
-    Ok(path)
-}
-
-fn check_file(path: &Path, hash: &[u8; 32]) -> Result<bool> {
-    if !path.try_exists()? {
-        return Ok(false);
-    }
-    ensure!(
-        path.is_file()
-            && canonical_hash(
-                &read_move_file(path).with_context(|| format!("Reading {}", path.display()))?
-            )? == *hash,
-        "Unexpected move file at {}",
-        path.display()
-    );
-    Ok(true)
 }
 
 #[cfg(test)]
@@ -228,6 +177,7 @@ mod tests {
         project_manager::ProjectManager,
     };
     use rusqlite::Connection;
+    use std::path::PathBuf;
 
     const SGF: &str = "(;SZ[19]PB[A]PW[B];B[aa];W[bb])";
 
@@ -412,6 +362,73 @@ mod tests {
         f.verify_recovered()?;
         assert_eq!(f.manifest()?, pruned);
         Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn recovery_rechecks_links_after_commit_and_can_retry_after_repair() -> Result<()> {
+        use std::os::unix::fs::symlink;
+
+        let f = Fixture::new()?;
+        let mut store = f.project.game_store()?;
+        store.commit_removal(Target::Source(f.source))?;
+        let saved = fs::read(&f.moves)?;
+        for link in [f.moves.as_path(), f.moves.parent().unwrap()] {
+            let outside = f.temp.path().join("outside");
+            fs::rename(link, &outside)?;
+            symlink(&outside, link)?;
+            let error = store.recover_removals().unwrap_err();
+            assert!(format!("{error:#}").contains("symlink"));
+            assert_eq!(fs::read(&f.moves)?, saved);
+            fs::remove_file(link)?;
+            fs::rename(&outside, link)?;
+        }
+        f.verify_recovered()
+    }
+
+    #[test]
+    fn recovery_and_reimport_respect_other_platform_path_claims() -> Result<()> {
+        let f = Fixture::new()?;
+        let mut store = f.project.game_store()?;
+        let saved = fs::read(&f.moves)?;
+        let root = f.project.database_root();
+        let alternate = if cfg!(windows) { "/" } else { "\\" };
+        let claim = f
+            .moves
+            .strip_prefix(&root)?
+            .to_str()
+            .unwrap()
+            .replace(std::path::MAIN_SEPARATOR, alternate);
+        let other = f.other.strip_prefix(&root)?.to_str().unwrap();
+        store.connection.execute(
+            "UPDATE games SET move_file=?1 WHERE move_file=?2",
+            (&claim, other),
+        )?;
+        assert!(store.remove_source(f.source).is_err());
+        store.game_id_for_source(f.source)?;
+        store.connection.execute(
+            "UPDATE games SET move_file=?1 WHERE move_file=?2",
+            (other, &claim),
+        )?;
+
+        store.commit_removal(Target::Source(f.source))?;
+        store
+            .connection
+            .execute("UPDATE games SET move_file=?1", [claim])?;
+        let error = store.recover_removals().unwrap_err();
+        assert!(format!("{error:#}").contains("Another game references"));
+        let original = f.temp.path().join("original.sgf");
+        assert!(
+            f.project
+                .importer()?
+                .import_file("Test", "1", &original)
+                .is_err()
+        );
+        assert_eq!(fs::read(&f.moves)?, saved);
+        store
+            .connection
+            .execute("UPDATE games SET move_file=?1", [other])?;
+        f.verify_recovered()
     }
 
     #[test]

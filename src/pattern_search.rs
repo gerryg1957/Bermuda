@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use crate::{Colour, Pattern, PatternTransformation, indexer::PositionIndexer, read_move_file};
+use crate::{Colour, Pattern, PatternTransformation, indexer::PositionIndexer};
 use anyhow::{Context, Result};
 use rayon::prelude::*;
 
@@ -1258,6 +1258,7 @@ impl PatternSearcher {
         C: FnMut() -> bool,
         P: FnMut(PatternSearchProgress),
     {
+        let root = indexer.database_root();
         let games = indexer.games_for_pattern_search(options.include_handicap_games)?;
         let total_games = games.len();
 
@@ -1293,7 +1294,7 @@ impl PatternSearcher {
             let searched: Vec<Result<_>> = game_batch
                 .par_iter()
                 .map(|game| {
-                    let record = read_move_file(&game.move_file)?;
+                    let record = game.read(root)?;
 
                     let raw_matches = self.search_record_with_variants(
                         game.game_id,
@@ -1428,6 +1429,7 @@ impl PatternSearcher {
         C: FnMut() -> bool,
         P: FnMut(PatternSearchProgress),
     {
+        let root = indexer.database_root();
         let games = indexer.games_for_pattern_search(options.include_handicap_games)?;
         let total_games = games.len();
 
@@ -1454,7 +1456,7 @@ impl PatternSearcher {
             let searched: Vec<Result<Vec<PatternMatch>>> = game_batch
                 .par_iter()
                 .map(|game| {
-                    let record = read_move_file(&game.move_file)?;
+                    let record = game.read(root)?;
 
                     self.search_record_with_variants(
                         game.game_id,

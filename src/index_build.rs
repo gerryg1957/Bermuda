@@ -129,6 +129,7 @@ where
     let started = Instant::now();
 
     let mut indexer = project.position_indexer()?;
+    let root = project.database_root();
     let games = indexer.games_to_index(POSITION_INDEX_VERSION)?;
 
     let bulk_mode = if indexer.position_index_bulk_mode_active()? {
@@ -165,7 +166,7 @@ where
 
         let replayed = chunk
             .par_iter()
-            .map(|game| (game, replay_game_for_index(game)))
+            .map(|game| (game, replay_game_for_index(&root, game)))
             .collect::<Vec<_>>();
 
         for (game, replay_result) in replayed {

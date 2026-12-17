@@ -1,12 +1,9 @@
-use std::path::Path;
-
 use bermuda::{
     Colour, GameRecord, Metadata, Move, Pattern, PatternMatch, PatternRect, PatternSearchOptions,
     PatternSearchQuery, PatternSearchScope, PatternSearcher, PatternTransformation, SearchEngine,
     SearchOccurrence, SearchPatternSummaryOutcome, SearchResult, SearchSummaryResult, database,
-    project::Project, write_move_file,
+    project::Project,
 };
-use rusqlite::params;
 use tempfile::TempDir;
 
 fn create_test_project() -> (TempDir, Project) {
@@ -15,48 +12,9 @@ fn create_test_project() -> (TempDir, Project) {
 
     database::initialise(&database_root).expect("initialise test database");
 
-    let connection = database::open(&database_root).expect("open test database");
-
-    for (game_id, relative_path) in [
-        (1_i64, "games/aa/game-one.moves"),
-        (2_i64, "games/bb/game-two.moves"),
-    ] {
-        let hash = vec![game_id as u8; 32];
-
-        connection
-            .execute(
-                r#"
-                INSERT INTO games(
-                    id,
-                    canonical_hash,
-                    board_size,
-                    move_count,
-                    move_file
-                )
-                VALUES (?1, ?2, 19, 3, ?3)
-                "#,
-                params![game_id, hash, relative_path],
-            )
-            .expect("insert test game");
-
-        write_test_move_file(&database_root, relative_path);
-    }
-
-    drop(connection);
-
     let project = Project::new("Test Project", temporary.path());
-
-    (temporary, project)
-}
-
-fn write_test_move_file(root: &Path, relative_path: &str) {
-    let absolute_path = root.join(relative_path);
-
-    if let Some(parent) = absolute_path.parent() {
-        std::fs::create_dir_all(parent).expect("create move-file directory");
-    }
-
-    let record = GameRecord {
+    let mut importer = project.importer().unwrap();
+    let mut record = GameRecord {
         board_size: 19,
         setup: Vec::new(),
         moves: vec![
@@ -86,7 +44,12 @@ fn write_test_move_file(root: &Path, relative_path: &str) {
         },
     };
 
-    write_move_file(&absolute_path, &record).expect("write test move file");
+    importer.import_record("Test", "1", "one", &record).unwrap();
+    // Distinct canonical game, same pattern and appearance span.
+    record.moves[1].point = Some(180);
+    importer.import_record("Test", "1", "two", &record).unwrap();
+
+    (temporary, project)
 }
 
 fn test_pattern(project: &Project) -> Pattern {

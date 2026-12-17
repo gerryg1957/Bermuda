@@ -22,8 +22,7 @@ pub fn initialise(root: &Path) -> Result<()> {
     fs::create_dir_all(root)
         .with_context(|| format!("creating database directory {}", root.display()))?;
 
-    fs::create_dir_all(root.join("games"))
-        .with_context(|| format!("creating {}", root.join("games").display()))?;
+    crate::managed_moves::create_directory(&root.join("games"))?;
 
     fs::create_dir_all(root.join("tmp"))
         .with_context(|| format!("creating {}", root.join("tmp").display()))?;

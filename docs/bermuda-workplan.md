@@ -17,7 +17,8 @@ An open finding is not an approved change or evidence of actual data loss.
 | Keep saved analysis when removing games | P0-01 | Accepted |
 | Protect Study Library saves | P0-02 | Accepted |
 | Recover interrupted game removal | P0-03 | Open |
-| Review managed paths and import publication | P0-04 and P0-05 | Open |
+| Check managed move-file paths | P0-04 | Open |
+| Review atomic import publication | P0-05 | Open |
 | Check thresholds, candidate choices, run selection and interpretation | P1-01 to P1-06, P1-13 to P1-14 | Open |
 | Review imports, catalogue identity, startup recovery, export privacy and remote matching | P1-07 to P1-12, P1-15 to P1-16 | Open |
 | Decide what each report contributes and what to retain | Parts 4–5, 15 | Open |
@@ -29,6 +30,40 @@ Keep BQI research separate. No replacement calculation or retrospective
 rescoring has been approved. The existing packaging hold remains in force.
 
 ## Latest workflow update
+
+17 December 2026 — P0-04 implemented for review. P0-03 already derived
+deletion targets from the canonical hash, checked links and game identity,
+and protected reimports under the catalogue writer lock. Catalogue reads,
+index builders and pattern searches still trusted stored paths. New imports
+could follow links or truncate an existing file.
+
+These operations now share the managed move-file checks. Only exact hash
+paths with Unix or Windows separators are accepted. Bermuda constructs the
+native path from the hash, rejects links and Windows reparse points below
+the database root, and checks the decoded game's canonical identity. The
+original schema-2 layout from `3a590ef` (`games/<hash>.moves`) remains
+readable. As in P0-03, removal requires the hash subdirectories because
+the recovery record contains only a hash. No migration is needed.
+
+Imports create files exclusively and reuse an existing matching file
+without changing its bytes, including embedded metadata. Import, removal
+and recovery check both separator spellings for conflicting catalogue
+claims. Explicit CLI file conversion, inspection and replay use user-supplied
+paths and remain separate. Original SGFs, studies and analysis are outside
+managed move-file cleanup.
+
+Verification used disposable Linux projects. Eight new tests cover corrupt
+paths and hashes, links at each level, collisions, wrong games, indexing,
+search, recovery and compatible layouts. The Rust package passed 366 tests
+with three real-KataGo tests ignored and the unrelated OGS loopback test
+excluded. The Qt release build and `git diff --check` passed.
+
+The caller chooses the trusted database root. An external process changing
+directories or files between checks and filesystem calls can still race
+access. Native Windows junction handling remains untested. P0-05 remains
+open for atomic publication and consistency checks. Interrupted imports
+can still leave partial or orphaned files. A conflicting or unreadable file
+now blocks reuse and requires investigation.
 
 17 December 2026 — P0-03 implemented for review. The previous My Games
 removal committed before pruning the paused queue and replayed every retained

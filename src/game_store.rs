@@ -9,7 +9,7 @@ use rusqlite::{Connection, OptionalExtension};
 use crate::{
     database,
     game::GameRecord,
-    move_file::read_move_file,
+    managed_moves,
     project::Project,
     replay::{PositionState, replay_positions},
 };
@@ -95,26 +95,30 @@ impl GameStore {
     }
 }
 
+fn game_move_file(connection: &Connection, game_id: i64) -> Result<([u8; 32], PathBuf)> {
+    let (hash, stored): ([u8; 32], String) = connection
+        .query_row(
+            "SELECT canonical_hash, move_file FROM games WHERE id = ?1",
+            [game_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .with_context(|| format!("reading game {game_id} from database"))?
+        .with_context(|| format!("game {game_id} does not exist"))?;
+
+    let relative = managed_moves::stored_path(&hash, &stored)
+        .with_context(|| format!("Checking managed move path for game {game_id}"))?;
+    Ok((hash, relative))
+}
+
 pub(crate) fn load_game_record(
     connection: &Connection,
     database_root: &Path,
     game_id: i64,
 ) -> Result<GameRecord> {
-    let relative_move_file: Option<String> = connection
-        .query_row(
-            "SELECT move_file FROM games WHERE id = ?1",
-            [game_id],
-            |row| row.get(0),
-        )
-        .optional()
-        .context("reading game from database")?;
-
-    let relative_move_file =
-        relative_move_file.with_context(|| format!("game {game_id} does not exist"))?;
-
-    let move_file = database_root.join(relative_move_file);
-
-    let mut record = read_move_file(&move_file).with_context(|| format!("reading move file for game {game_id}"))?;
+    let (_, relative) = game_move_file(connection, game_id)?;
+    let mut record = managed_moves::read(database_root, &database_root.join(relative))
+        .with_context(|| format!("reading move file for game {game_id}"))?;
     let metadata = crate::game_list::get_game(connection, game_id)?;
     record.metadata.black_rank = metadata.black_rank;
     record.metadata.white_rank = metadata.white_rank;
@@ -172,26 +176,6 @@ mod tests {
         (temporary, project)
     }
 
-    fn insert_game(connection: &Connection, id: i64, move_file: &str) {
-        let hash = vec![id as u8; 32];
-
-        connection
-            .execute(
-                r#"
-                INSERT INTO games (
-                    id,
-                    canonical_hash,
-                    board_size,
-                    move_count,
-                    move_file
-                )
-                VALUES (?1, ?2, 19, 0, ?3)
-                "#,
-                params![id, hash, move_file],
-            )
-            .expect("insert test game");
-    }
-
     fn test_record() -> GameRecord {
         GameRecord {
             board_size: 19,
@@ -226,41 +210,26 @@ mod tests {
         Ok(())
     }
 
-    fn write_test_move_file(database_root: &Path, relative_path: &str, record: &GameRecord) {
-        let absolute_path = database_root.join(relative_path);
-
-        if let Some(parent) = absolute_path.parent() {
-            std::fs::create_dir_all(parent).expect("create move-file directory");
-        }
-
-        write_move_file(&absolute_path, record).expect("write test move file");
-    }
-
-    fn insert_test_record(
-        project: &Project,
-        game_id: i64,
-        relative_path: &str,
-        record: &GameRecord,
-    ) -> Result<()> {
-        write_test_move_file(&project.database_root(), relative_path, record);
-
+    fn insert_test_record(project: &Project, record: &GameRecord) -> Result<PathBuf> {
+        let hash = crate::canonical_hash(record)?;
+        let relative = managed_moves::relative_path(&hash);
+        let path = project.database_root().join(&relative);
+        fs::create_dir_all(path.parent().unwrap())?;
+        write_move_file(&path, record)?;
         let connection = database::open(&project.database_root())?;
-        insert_game(&connection, game_id, relative_path);
-
-        Ok(())
+        connection.execute(
+            "INSERT INTO games(id, canonical_hash, board_size, move_count, move_file)
+             VALUES (1, ?1, 19, ?2, ?3)",
+            params![hash, record.moves.len() as i64, relative.to_str().unwrap()],
+        )?;
+        Ok(path)
     }
 
     #[test]
     fn loads_game_by_id() -> Result<()> {
         let (_temporary, project) = create_test_project();
-        let relative_path = "games/aa/test.moves";
         let expected = test_record();
-
-        write_test_move_file(&project.database_root(), relative_path, &expected);
-
-        let connection = database::open(&project.database_root())?;
-        insert_game(&connection, 1, relative_path);
-        drop(connection);
+        insert_test_record(&project, &expected)?;
 
         let store = project.game_store()?;
         let actual = store.load(1)?;
@@ -286,9 +255,7 @@ mod tests {
     fn reports_missing_move_file() -> Result<()> {
         let (_temporary, project) = create_test_project();
 
-        let connection = database::open(&project.database_root())?;
-        insert_game(&connection, 1, "games/missing.moves");
-        drop(connection);
+        fs::remove_file(insert_test_record(&project, &test_record())?)?;
 
         let store = project.game_store()?;
 
@@ -313,7 +280,7 @@ mod tests {
             point: Some(61),
         }];
 
-        insert_test_record(&project, 1, "games/aa/initial.moves", &record)?;
+        insert_test_record(&project, &record)?;
 
         let store = project.game_store()?;
         let position = store.position_at(1, 0)?;
@@ -343,7 +310,7 @@ mod tests {
             },
         ];
 
-        insert_test_record(&project, 1, "games/aa/moves.moves", &record)?;
+        insert_test_record(&project, &record)?;
 
         let store = project.game_store()?;
         let position = store.position_at(1, 1)?;
@@ -376,7 +343,7 @@ mod tests {
             },
         ];
 
-        insert_test_record(&project, 1, "games/aa/pass.moves", &record)?;
+        insert_test_record(&project, &record)?;
 
         let store = project.game_store()?;
         let position = store.position_at(1, 2)?;
@@ -400,7 +367,7 @@ mod tests {
             point: Some(60),
         }];
 
-        insert_test_record(&project, 1, "games/aa/short.moves", &record)?;
+        insert_test_record(&project, &record)?;
 
         let store = project.game_store()?;
 
@@ -434,7 +401,7 @@ mod tests {
             },
         ];
 
-        insert_test_record(&project, 1, "games/aa/positions.moves", &record)?;
+        insert_test_record(&project, &record)?;
 
         let store = project.game_store()?;
         let positions = store.positions(1)?;
@@ -463,11 +430,9 @@ mod tests {
     fn removes_game_database_records_and_move_file() -> Result<()> {
         let (_temporary, project) = create_test_project();
         let record = test_record();
-        let relative_path = crate::importer::move_file_path(&crate::canonical_hash_hex(&record)?);
-        insert_test_record(&project, 1, relative_path.to_str().unwrap(), &record)?;
+        let move_file = insert_test_record(&project, &record)?;
 
         let connection = database::open(&project.database_root())?;
-        connection.execute("UPDATE games SET canonical_hash=?1", [crate::canonical_hash(&record)?])?;
 
         connection.execute(
             "INSERT INTO sources(name, version) VALUES ('Bermuda', 'play-v1')",
@@ -517,7 +482,6 @@ mod tests {
 
         drop(connection);
 
-        let move_file = project.database_root().join(relative_path);
         assert!(move_file.exists());
 
         let mut store = project.game_store()?;
@@ -597,10 +561,9 @@ mod tests {
     #[test]
     fn removing_one_source_preserves_shared_canonical_game() -> Result<()> {
         let (_temporary, project) = create_test_project();
-        let relative_path = "games/aa/shared.moves";
         let record = test_record();
 
-        insert_test_record(&project, 1, relative_path, &record)?;
+        let move_file = insert_test_record(&project, &record)?;
 
         let connection = database::open(&project.database_root())?;
 
@@ -666,7 +629,6 @@ mod tests {
 
         drop(connection);
 
-        let move_file = project.database_root().join(relative_path);
         assert!(move_file.exists());
 
         let mut store = project.game_store()?;
@@ -732,11 +694,9 @@ mod tests {
     fn removing_final_source_removes_canonical_game_and_move_file() -> Result<()> {
         let (_temporary, project) = create_test_project();
         let record = test_record();
-        let relative_path = crate::importer::move_file_path(&crate::canonical_hash_hex(&record)?);
-        insert_test_record(&project, 1, relative_path.to_str().unwrap(), &record)?;
+        let move_file = insert_test_record(&project, &record)?;
 
         let connection = database::open(&project.database_root())?;
-        connection.execute("UPDATE games SET canonical_hash=?1", [crate::canonical_hash(&record)?])?;
 
         connection.execute(
             "INSERT INTO sources(name, version) VALUES ('Bermuda', 'play-v1')",
@@ -786,7 +746,6 @@ mod tests {
 
         drop(connection);
 
-        let move_file = project.database_root().join(relative_path);
         assert!(move_file.exists());
 
         let mut store = project.game_store()?;

@@ -39,8 +39,10 @@ pub fn canonical_hash(record: &GameRecord) -> Result<[u8; 32]> {
 
 /// Returns the canonical game hash as lowercase hexadecimal text.
 pub fn canonical_hash_hex(record: &GameRecord) -> Result<String> {
-    let hash = canonical_hash(record)?;
+    Ok(hash_hex(&canonical_hash(record)?))
+}
 
+pub(crate) fn hash_hex(hash: &[u8; 32]) -> String {
     let mut text = String::with_capacity(hash.len() * 2);
 
     for byte in hash {
@@ -48,7 +50,7 @@ pub fn canonical_hash_hex(record: &GameRecord) -> Result<String> {
         write!(&mut text, "{byte:02x}").expect("writing to String cannot fail");
     }
 
-    Ok(text)
+    text
 }
 
 /// Computes the existing canonical game identity from a saved KataGo request.
