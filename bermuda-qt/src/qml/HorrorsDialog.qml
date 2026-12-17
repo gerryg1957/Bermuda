@@ -110,13 +110,14 @@ Dialog {
             Layout.fillWidth: true; wrapMode: Text.Wrap
             text: dialog.navigationError || horrorModel.error_message || (dialog.report.needs_names ? qsTr("Use Manage names in My games to tell Bermuda which player names are yours.") :
                 horrorModel.loading ? qsTr("Reading saved analysis…") :
-                qsTr("%1 positions shown · %2 games in period · %3 awaiting analysis · %4 partially analysed")
-                    .arg((dialog.report.entries || []).length).arg(dialog.report.games || 0).arg(dialog.report.pending || 0).arg(dialog.report.partial || 0))
+                qsTr("%1 positions shown · %2 games in period · %3 awaiting analysis · %4 partially analysed · %5 with different settings")
+                    .arg((dialog.report.entries || []).length).arg(dialog.report.games || 0).arg(dialog.report.pending || 0).arg(dialog.report.partial || 0).arg(dialog.report.different || 0))
         }
         Label {
             Layout.fillWidth: true; wrapMode: Text.Wrap
-            text: qsTr("Square: your played move. A: engine recommendation. Uses latest saved whole-game analysis; no new KataGo runs. Undated games appear only with All games. Print opens in your browser.")
+            text: qsTr("Square: your played move. A: engine recommendation. Uses complete analysis. No new KataGo runs. Undated games appear only with All games. Print opens in your browser.")
         }
+        AnalysisSettingsNote { settings: dialog.report.settings }
         Label { visible: dialog.dirty; text: qsTr("Options changed — update the collection to apply them.") }
         BusyIndicator { running: horrorModel.loading; visible: running; Layout.alignment: Qt.AlignHCenter }
         ListView {

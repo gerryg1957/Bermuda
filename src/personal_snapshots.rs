@@ -65,9 +65,19 @@ fn snapshot_trend_series(snapshot: &Snapshot) -> Result<Vec<Value>> {
         let mut ids = Vec::new();
         let mut undated = 0;
         for game in &analysed {
+            if snapshot.report["complete_only"] == true && game["complete"] != true { continue; }
             let run = snapshot.runs.iter().flatten()
                 .find(|run| Some(run.run_id.as_str()) == game["run_id"].as_str());
-            if let Some(run) = run { keys.insert(if snapshot.report.get("period").is_some() { crate::personal_report::comparable_settings_key(run)? } else { crate::personal_report::settings_key(run)? }); }
+            if let Some(run) = run {
+                let mut key: Value = serde_json::from_str(&crate::personal_report::settings_key(run)?)?;
+                if snapshot.report["complete_only"] != true {
+                    let (engine, _, config) = run.provenance.identity();
+                    key[1] = json!(engine);
+                    key[3] = json!(config);
+                }
+                if snapshot.report.get("period").is_some() { key[7] = Value::Null; }
+                keys.insert(key.to_string());
+            }
             else { keys.insert("unknown".to_owned()); }
             if let Some(id) = game["game_id"].as_i64() { ids.push(id); }
             let date = game["date"].as_str().unwrap_or("");
@@ -80,7 +90,7 @@ fn snapshot_trend_series(snapshot: &Snapshot) -> Result<Vec<Value>> {
         } else { continue; };
         series.push(json!({"key":key,"visits":group["visits"],"rules":group["rules"],
             "komi":group["komi"],"board_size":group["board_size"],
-            "decisions":group["decisions"],"buckets":group["buckets"],"games":analysed.len(),
+            "decisions":group["decisions"],"buckets":group["buckets"],"games":if snapshot.report["complete_only"] == true { ids.len() } else { analysed.len() },
             "complete":analysed.iter().filter(|g| g["complete"] == true).count(),
             "game_ids":ids,"from":dates.first(),"to":dates.last(),"undated":undated}));
     }
@@ -229,12 +239,18 @@ impl SnapshotStore {
         self.capture_period(group_id, label, analysis_path, None)
     }
     fn capture_period(&self, group_id: i64, label: &str, analysis_path: &Path, period: Option<Value>) -> Result<i64> {
+        self.capture_profile(group_id, label, analysis_path, period, crate::game_analysis::standard_profile())
+    }
+    fn capture_profile(&self, group_id: i64, label: &str, analysis_path: &Path, period: Option<Value>,
+        profile: crate::game_analysis::StandardProfile) -> Result<i64> {
         let label = name(label)?;
         let group = self.group(group_id)?;
         let mut positions = Vec::new();
+        let mut komis = Vec::new();
         for member in &group.members {
             let record =
                 crate::extract_main_variation(&crate::parse_collection(member.sgf.as_bytes())?)?;
+            komis.push(record.metadata.komi);
             let states = crate::replay_positions(&record)?;
             positions.push(crate::analysis_position_from_states(
                 &states,
@@ -242,13 +258,21 @@ impl SnapshotStore {
             )?);
         }
         let created_at = now()?;
-        let runs = AnalysisStore::freeze_latest(analysis_path, &positions)?;
+        let selection = json!({"mode": if profile.strict { "strict" } else { "inclusive" },
+            "visits":profile.visits, "rules":profile.rules, "fallback_komi":profile.fallback_komi,
+            "reference":profile.reference.as_ref().map(|p| (p.identity(), &p.katago_version, &p.analytical_sha256))});
+        let (runs, different) = AnalysisStore::freeze_selected(analysis_path, &positions, &komis, profile)?;
         let evidence: Vec<_> = group
             .members
             .iter()
             .zip(&runs)
-            .filter(|(m, _)| m.colour.is_some())
-            .map(|(m, r)| (m.metadata(), r.clone()))
+            .zip(different)
+            .filter(|((m, _), _)| m.colour.is_some())
+            .map(|((m, r), different)| {
+                let mut metadata = m.metadata();
+                metadata["different"] = json!(different);
+                (metadata, r.clone())
+            })
             .collect();
         let mut report = crate::personal_report::summarise_with_komi_pooling(
             &evidence,
@@ -256,6 +280,8 @@ impl SnapshotStore {
             evidence.len() as i64,
             period.is_some(),
         )?;
+        report["selection"] = selection;
+        report["complete_only"] = json!(true);
         report["excluded"] = json!(group.members.len() - evidence.len());
         if let Some(period) = period { report["period"] = period; }
         let decisions = group
@@ -536,7 +562,7 @@ mod tests {
         let project = crate::project_manager::ProjectManager::new().create("Personal", temp.path().join("project"))?;
         let id = import(&project, "first", "(;SZ[19]PB[me]PW[other]DT[2026-10-08];B[aa];W[bb])")?;
         identify(&project)?;
-        let boundary = import(&project, "boundary", "(;SZ[19]PB[me]PW[next]DT[2026-10-14];B[cc])")?;
+        let boundary = import(&project, "boundary", "(;SZ[19]KM[0.5]PB[me]PW[next]DT[2026-10-14];B[cc])")?;
         import(&project, "later", "(;SZ[19]PB[me]PW[later]DT[2026-10-29];B[dd])")?;
         let store = SnapshotStore::open(&project)?;
         let path = temp.path().join("analysis.sqlite3");
@@ -544,6 +570,7 @@ mod tests {
         let mut run = analysis.restore(run(&project, id)?)?;
         append(&analysis, &mut run, 0.0, 0.5)?;
         append(&analysis, &mut run, -6.0, 0.3)?;
+        append(&analysis, &mut run, -5.0, 0.4)?;
         let mut second = self::run(&project, boundary)?;
         second.request.komi = 0.5;
         let mut second = analysis.restore(second)?;
@@ -649,6 +676,64 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn historical_builds_and_budgets_remain_available_across_views() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let project = crate::project_manager::ProjectManager::new().create("Personal", temp.path().join("project"))?;
+        let a = import(&project, "a", "(;SZ[19]KM[6.5]PB[me]PW[other]DT[2026-10-01];B[aa];W[bb])")?;
+        let b = import(&project, "b", "(;SZ[19]KM[6.5]PB[me]PW[other]DT[2026-10-02];B[cc];W[dd])")?;
+        identify(&project)?;
+        let path = temp.path().join("analysis.sqlite3");
+        let analysis = AnalysisStore::open(&path)?;
+        let save = |id, visits, build: &str, time, count| -> Result<GameAnalysis> {
+            let mut fixture = run(&project, id)?;
+            fixture.request.max_visits = visits;
+            fixture.provenance.engine_sha256 = build.into();
+            fixture.provenance.config_sha256 = format!("config-{build}");
+            fixture.provenance.created_at = time;
+            let mut saved = analysis.restore(prepare_with_provenance(fixture.request, "Game".into(), fixture.provenance)?)?;
+            for score in [0.0, -6.0, -5.0].into_iter().take(count) {
+                append(&analysis, &mut saved, score, 0.5)?;
+            }
+            Ok(saved)
+        };
+        let standard = save(a, 200, "cpu", 1, 3)?;
+        let alternative = save(b, 1000, "gpu", 2, 3)?;
+        save(b, 200, "cpu", 3, 1)?;
+        let states = project.game_store()?.positions(b)?;
+        let position = crate::analysis_position_from_states(&states, states.len()-1)?;
+        let coverage = AnalysisStore::coverage_with_komi(&path, std::slice::from_ref(&position), &[Some(6.5)])?;
+        assert_eq!(coverage[0].as_ref().unwrap().run_id, alternative.run_id);
+        assert_eq!(analysis.latest_for_position(&position, None)?.unwrap().run_id, alternative.run_id);
+        assert!(crate::personal_report::outstanding_game_ids(&project, &path, &[], 0)?.is_empty());
+        for limit in [20, 0] {
+            let report = crate::personal_report::build_selected_with_limit(&project, &path, &[], limit)?;
+            assert_eq!(report["complete"], 2);
+            assert_eq!(report["settings"]["mixed"], true);
+            assert_eq!(report["settings"]["visits"], json!([200, 1000]));
+            assert_eq!(report["settings"]["engines"], 2);
+            assert!(report["groups"].as_array().unwrap().iter().any(|g| g["analysed"][0]["run_id"] == alternative.run_id));
+        }
+        let chamber = crate::horrors::build(&project, &path, &crate::horrors::Options { limit: 10, ..Default::default() })?;
+        assert!(chamber["entries"].as_array().unwrap().iter().any(|e| e["run_id"] == alternative.run_id));
+        let archive = SnapshotStore::open(&project)?;
+        let group = archive.create_group(&project, "October", &[a,b])?;
+        let first = archive.capture(group, "Inclusive", &path)?;
+        let frozen = archive.snapshot(first)?.report;
+        assert_eq!(frozen["selection"]["mode"], "inclusive");
+        assert_eq!(frozen["complete"], 2);
+        let profile = crate::game_analysis::StandardProfile {
+            strict: true, reference: Some(standard.provenance), ..Default::default()
+        };
+        let second = archive.capture_profile(group, "Strict", &path, None, profile)?;
+        let strict = archive.snapshot(second)?.report;
+        assert_eq!(strict["selection"]["mode"], "strict");
+        assert_eq!(strict["complete"], 1);
+        assert_eq!(strict["pending"][0]["different"], true);
+        assert_eq!(archive.snapshot(first)?.report, frozen);
+        Ok(())
+    }
+
+    #[test]
     fn trend_uses_frozen_buckets_and_separates_engine_settings() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let project = crate::project_manager::ProjectManager::new().create("Personal", temp.path().join("project"))?;
@@ -661,11 +746,12 @@ mod tests {
         let mut run = analysis.restore(run(&project, id)?)?;
         append(&analysis, &mut run, 0.0, 0.5)?;
         append(&analysis, &mut run, -6.0, 0.3)?;
+        append(&analysis, &mut run, -5.0, 0.4)?;
         let first = archive.capture(group, "Baseline", &path)?;
         let mut snapshot = archive.snapshot(first)?;
         let before = snapshot_trend_series(&snapshot)?;
         assert_eq!(before[0]["games"], 1);
-        assert_eq!(before[0]["complete"], 0);
+        assert_eq!(before[0]["complete"], 1);
         assert_eq!(before[0]["decisions"], 1);
         assert_eq!(before[0]["buckets"], json!([0,0,0,1]));
         assert_eq!(before[0]["from"], "2026-10-01");
@@ -717,7 +803,7 @@ mod tests {
         let first = store.capture(group, "CPU partial", &path)?;
         let original = serde_json::to_string(&store.snapshot(first)?)?;
         assert_eq!(store.snapshot(first)?.report["partial"], 1);
-        assert_eq!(store.snapshot(first)?.report["groups"][0]["decisions"], 1);
+        assert_eq!(store.snapshot(first)?.report["groups"][0]["decisions"], 0);
         append(&analysis, &mut run, 1.0, 0.6)?;
         let second = store.capture(group, "CPU complete", &path)?;
         assert_eq!(store.snapshot(second)?.report["complete"], 1);
@@ -799,7 +885,7 @@ mod tests {
         Ok(())
     }
     #[test]
-    fn newer_analysis_is_a_new_snapshot_and_exports_escape_user_text() -> Result<()> {
+    fn changing_the_standard_preserves_snapshots_and_exports_escape_user_text() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let project = crate::project_manager::ProjectManager::new()
             .create("Personal", temp.path().join("p"))?;
@@ -816,6 +902,7 @@ mod tests {
         let mut old = analysis.restore(run(&project, id)?)?;
         append(&analysis, &mut old, 1.0, 0.6)?;
         append(&analysis, &mut old, 0.0, 0.5)?;
+        append(&analysis, &mut old, 0.0, 0.5)?;
         let first = store.capture(group, "CPU", &path)?;
         let mut request = old.request.clone();
         request.max_visits = 1000;
@@ -826,12 +913,18 @@ mod tests {
             analysis.restore(prepare_with_provenance(request, "New".into(), provenance)?)?;
         append(&analysis, &mut new, 10.0, 0.9)?;
         append(&analysis, &mut new, 0.0, 0.5)?;
+        append(&analysis, &mut new, 0.0, 0.5)?;
         let second = store.capture(group, "GPU", &path)?;
         let a = store.snapshot(first)?;
         let b = store.snapshot(second)?;
         assert_eq!(a.runs[0].as_ref().unwrap().request.max_visits, 200);
-        assert_eq!(b.runs[0].as_ref().unwrap().request.max_visits, 1000);
-        assert_ne!(a.report, b.report);
+        assert_eq!(b.runs[0].as_ref().unwrap().request.max_visits, 200);
+        assert_eq!(a.report, b.report);
+        let frozen = serde_json::to_string(&a)?;
+        let profile = crate::game_analysis::StandardProfile { visits: 1000, ..Default::default() };
+        let third = store.capture_profile(group, "Changed standard", &path, None, profile)?;
+        assert_eq!(store.snapshot(third)?.runs[0].as_ref().unwrap().request.max_visits, 1000);
+        assert_eq!(serde_json::to_string(&store.snapshot(first)?)?, frozen);
         let pdf = store.pdf_data(first)?;
         assert_eq!(pdf["groups"][0]["buckets"], a.report["groups"][0]["buckets"]);
         assert_eq!(pdf["groups"][0]["cards"][0]["played"], json!([0, 0]));

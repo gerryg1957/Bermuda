@@ -23,7 +23,7 @@ Twenty is only the initial live-report default, not a required sample size.
    Fix name mappings before saving; to change membership or identity details,
    create a new group. Overlapping groups are allowed.
 5. Under **New report**, enter a report name such as `CPU baseline — 200
-   visits`, then **Save new report**. This copies each game's latest available
+   visits`, then **Save new report**. This copies each game's preferred saved
    whole-game run. It does not run KataGo or replace an earlier snapshot.
 6. **Reports library** lists every saved report, across all groups. Click one to
    open it. **View report / Print…** under New report also opens a self-contained local HTML report in the default
@@ -45,10 +45,11 @@ recurring patterns remains later work.
 Run new/deeper analysis through the existing analysis workflow, then explicitly
 save another snapshot for the same group. The new report can have different
 coverage, engine or settings; the old report retains its original evidence.
-Partial snapshots remain partial. Different engine/network/configuration
-identities, visit budgets, rules, komi and board sizes are separate analysis sets.
-A newer incomplete run is labelled partial; it is not silently substituted with
-an older complete run.
+New reports record inclusive or strict selection and the [standard profile](whole-game-analysis.md#standard-whole-game-analysis).
+Partial runs remain frozen for inspection and coverage, with only complete
+eligible runs contributing to comparative totals. Other runs remain available
+in Review. Older snapshots retain their original counts, settings keys and
+export interpretation.
 
 ## Storage and retention
 
@@ -146,7 +147,7 @@ axis is elapsed calendar time, not report creation order.
 Only matching engine, network, configuration, scoring policy, score perspective,
 visits, rules, komi and board size are combined. Thus CPU and graphics-card
 baselines may be separate sets. Missing/unidentified games do not contribute
-personal moves; partial games contribute only assessed moves. Reports with
+personal moves. Only historical reports can include partial moves in totals. Reports with
 unknown/partial game dates, no assessed moves or no matching settings do not
 produce points. The underlying report can always be opened from the library.
 Shared games are flagged and the connecting line is suppressed. Every plotted
@@ -168,9 +169,9 @@ selection and the graph's normalisation/ordering/overlap logic.
 
 ## Live trends and removal (18 November 2026)
 
-**Reports → Trends** reads the latest saved whole-game analysis for all identified
+**Report Card → Trends** reads preferred complete whole-game analysis for all identified
 My games, independently of the report-card game limit and saved reports. Opening
-Reports refreshes this data; use **Refresh analysis** to pick up further analysis
+Report Card refreshes this data. Use **Refresh analysis** to pick up further analysis
 while the dialog stays open. This never launches KataGo or schedules reports.
 
 Select 1, 3 or 6 months, 1 year, All, or an inclusive custom date range. Relative
@@ -181,8 +182,8 @@ Weekly/monthly points mark the period start; game blocks use the last game date.
 The game list under each point makes its membership inspectable.
 
 Percentages divide the selected loss bucket's move count by assessed personal
-moves, not by games. Partial games contribute only assessed moves. The engine,
-network, configuration, visits, rules and board size remain separate. Komi
+moves, not by games. Partial games only count towards coverage. Individual sets separate engine,
+network, configuration, visits, rules and board size. Komi
 values are combined in the live view; each loss retains its original analysis
 at that game's komi. Other
 settings and pending games are counted but do not enter the selected denominator.
@@ -300,13 +301,13 @@ with analysed, empty and unfinished weeks, including All categories.
 ### All analysis
 
 Both trend views now offer **All** in the analysis selector alongside the
-individual settings. This opt-in view combines the older CPU/200-visit evidence
+individual settings. The live default combines the older CPU/200-visit evidence
 and newer GPU/1,000-visit evidence without reanalysis or changing reports. Live
-Trends uses the latest saved run per game; Saved comparisons uses the selected
+Trends uses one preferred complete run per game. Saved comparisons uses the selected
 preserved reports. Percentages use summed loss-bucket counts divided by assessed
 moves, rather than averaging percentages from differently sized groups.
-The same weekly boundaries, gaps and unfinished markers apply. The option is
-labelled simply All, without an additional mixed-analysis warning.
+The same weekly boundaries, gaps and unfinished markers apply. Live Trends shows **Mixed analysis settings** when contributing runs differ.
+Report Card’s **Matching settings only** filter also applies to live Trends.
 
 Calculation tests cover mixed depths/engines, move weighting, pending games and
 invalid/duplicate snapshot evidence. Both graphs render offscreen with All

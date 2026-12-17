@@ -8,11 +8,12 @@ sort orders. A move exactly at the threshold qualifies. If fewer positions quali
 the collection shows fewer; it never fills the list with smaller losses.
 The threshold is your study preference, not a rank category.
 
-The collection uses the latest saved whole-game analysis for each canonical
-personal game. Only your moves with consecutive before/after estimates enter
-the list. Partial analyses contribute those assessed pairs; missing analysis
-is counted, never generated automatically. Visit budgets and engines may differ;
-each card shows saved visits, rules and komi. Losses are estimates, not verdicts.
+The collection uses complete [saved analyses](whole-game-analysis.md#standard-whole-game-analysis)
+for canonical personal games. Only your moves with consecutive before/after
+estimates enter the list. Coverage separately counts partial games, games
+with other settings and games awaiting analysis. Each card shows the saved
+budget, rules and komi. Expand **Mixed analysis settings** for details
+about the displayed games. **Matching settings only** follows Report Card.
 
 The board is immediately before the move: a red square marks your recorded
 move and A marks the first saved engine candidate. Both remain visible if
@@ -36,8 +37,8 @@ Individual decision lists live in Chamber of Horrors. About these figures and Ga
 expand on demand; analysis settings and checkpoint details stay under Batch settings.
 
 Report card now places the summary bars beside live Trends, with a draggable
-divider; narrow windows stack them vertically. Bars combine the latest saved
-analysis across all settings for the selected games. Trends cover all My games
+divider; narrow windows stack them vertically. Bars combine complete
+analyses for the selected games. Trends cover all My games
 with their own period selector and default to all analysis and all categories.
 Reports retains saved reports, weekly reports and saved comparisons; the live
 Trends tab has moved to Report card. No new engine run is started by either chart.

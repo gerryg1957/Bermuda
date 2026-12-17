@@ -19,7 +19,8 @@ An open finding is not an approved change or evidence of actual data loss.
 | Recover interrupted game removal | P0-03 | Open |
 | Check managed move-file paths | P0-04 | Open |
 | Review atomic import publication | P0-05 | Accepted |
-| Check thresholds, candidate choices, run selection and interpretation | P1-01 to P1-06, P1-13 to P1-14 | Open |
+| Select standard evidence and check requested batch settings | P1-04, P1-05 | Accepted |
+| Check thresholds, candidate choices and interpretation | P1-01 to P1-03, P1-06, P1-13 to P1-14 | Open |
 | Detect changed content at an existing source locator | P1-07 | Open |
 | Reject main-line setup edits in catalogue imports | P1-09 | Accepted |
 | Reject multi-game SGF collections in catalogue imports | P1-10 | Accepted |
@@ -35,6 +36,25 @@ Keep BQI research separate. No replacement calculation or retrospective
 rescoring has been approved. The existing packaging hold remains in force.
 
 ## Latest workflow update
+
+17 December 2026 — P1-04 and P1-05 revised for review. Acceptance testing
+found strict matching excluded 82 of 132 games from Trends and all 20 recent
+games from Report Card. [Selection](whole-game-analysis.md#standard-whole-game-analysis)
+now prefers completed standard evidence and accepts suitable completed
+alternatives. Review ✓ remains available. Strict reporting requires a
+user-selected reference. Mixed settings have expandable details. New
+snapshots record the policy. The factory budget remains 200 and existing
+preferences carry forward. Pending batches skip completed games. Explicit
+requests at other settings check compatibility before queuing. Execution,
+checkpoints and saved queues keep their original identities.
+This supersedes the 16 December post-import eligibility description below.
+
+Disposable regressions cover mixed builds and budgets, partial investigations,
+consistent selection, strict snapshots, historical exports and explicit higher
+budgets. Rust regressions, live and saved Trends and Review entry scripts,
+Qt 6 lint, release build and diff checks passed with warnings from lint and
+the build. Repeat interactive acceptance remains open. The assessment and
+packaging hold are unchanged.
 
 17 December 2026 — P1-12 implemented for review. A failed professional
 catalogue load now ends the startup wait and shows the path and error.

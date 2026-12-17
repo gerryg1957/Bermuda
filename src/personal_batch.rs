@@ -122,23 +122,13 @@ pub fn create_selected_with_limit(project: &Project, analysis: &Path, config: &K
     ensure!((10..=100_000).contains(&visits) && fallback_komi.is_finite(), "Invalid analysis settings");
     ensure!(["japanese", "chinese", "aga", "tromp-taylor"].contains(&rules), "Select analysis rules");
     ensure!(load(project)?.is_none_or(|b| b.completed == b.jobs.len()), "Resume or clear the saved queue first");
-    let report = crate::personal_report::build_selected_with_limit(project, analysis, selected, limit)?;
-    ensure!(report["needs_names"] == false, "Set up your names first");
-    let mut entries = report["pending"].as_array().cloned().unwrap_or_default();
-    for group in report["groups"].as_array().into_iter().flatten() {
-        for game in group["analysed"].as_array().into_iter().flatten() {
-            if game["complete"] == false { entries.push(game.clone()); }
-        }
-    }
-    entries.sort_by(|a,b| b["date"].as_str().unwrap_or("").cmp(a["date"].as_str().unwrap_or(""))
-        .then_with(|| b["game_id"].as_i64().cmp(&a["game_id"].as_i64())));
-    ensure!(!entries.is_empty(), "No pending games in this report");
+    let entries = crate::personal_report::identified_game_ids(project, selected, limit)?;
+    ensure!(!entries.is_empty(), "No identified games in this selection");
     let catalogue = project.catalogue()?;
     let store = project.game_store()?;
     let mut jobs: Vec<GameAnalysis> = Vec::new();
-    for entry in entries {
+    for id in entries {
         ensure!(!stop.load(Ordering::Relaxed), "Queue preparation paused; no results lost");
-        let id = entry["game_id"].as_i64().context("Invalid report game")?;
         let states = store.positions(id)?;
         let position = analysis_position_from_states(&states, states.len().saturating_sub(1))?;
         let original_sgf_path = store.original_sgf_path(id)?
@@ -147,7 +137,7 @@ pub fn create_selected_with_limit(project: &Project, analysis: &Path, config: &K
         let request = AnalysisRequest { id: String::new(), board_size: position.board_size,
             rules: rules.into(), komi: game.komi.map(f64::from).unwrap_or(fallback_komi), initial_stones: position.initial_stones,
             initial_player: position.initial_player, moves: position.moves, max_visits: visits };
-        let title = entry["title"].as_str().unwrap_or("My game").to_owned();
+        let title = format!("{} — {}", game.black_player_display.as_deref().unwrap_or("Black"), game.white_player_display.as_deref().unwrap_or("White"));
         let mut run = if let Some(first) = jobs.first() {
             game_analysis::prepare_with_provenance(request, title, first.provenance.clone())?
         } else { game_analysis::prepare(request, title, config, stop)? };
@@ -158,6 +148,8 @@ pub fn create_selected_with_limit(project: &Project, analysis: &Path, config: &K
         run.provenance.origin.original_sgf_path = original_sgf_path;
         jobs.push(run);
     }
+    if analysis.is_file() { game_analysis::AnalysisStore::open(analysis)?.exclude_completed(&mut jobs, config, stop)?; }
+    ensure!(!jobs.is_empty(), "All selected games already have complete analysis at these settings");
     let batch = Batch { jobs, completed: 0 };
     save(project, &batch)?;
     Ok(batch)
@@ -297,7 +289,7 @@ mod tests {
             Some(crate::canonical_hash_hex_for_analysis(&selected.jobs[0].request)?.as_str()));
         assert!(create_selected(&project, &analysis, &config, 10, "japanese", 6.5, &stop, &[selected_id]).is_err());
         clear(&project)?;
-        let batch = create(&project, &analysis, &config, 10, "japanese", 6.5, &stop)?;
+        let batch = create(&project, &analysis, &config, 200, "japanese", 6.5, &stop)?;
         assert_eq!(batch.jobs.len(), 2);
         assert_eq!(batch.jobs[0].request.komi, 7.5);
         assert_eq!(batch.jobs[1].request.komi, 6.5);
@@ -308,7 +300,7 @@ mod tests {
                 Some(crate::canonical_hash_hex_for_analysis(&job.request)?.as_str()));
         }
         assert_eq!(summary(&project)?["remaining"], 2);
-        assert!(create(&project, &analysis, &config, 10, "japanese", 6.5, &stop).is_err());
+        assert!(create(&project, &analysis, &config, 200, "japanese", 6.5, &stop).is_err());
         let store = AnalysisStore::open(&analysis)?;
         let first = store.restore(batch.jobs[0].clone())?;
         let result = |run: &GameAnalysis, turn: usize| AnalysisResult {
@@ -345,7 +337,12 @@ mod tests {
         clear(&project)?;
         assert!(load(&project)?.is_none());
         assert!(store.load(&first.run_id)?.complete());
-        assert!(create(&project, &analysis, &config, 10, "japanese", 6.5, &stop).is_err());
+        assert!(create(&project, &analysis, &config, 200, "japanese", 6.5, &stop).is_err());
+        let deeper = create(&project, &analysis, &config, 1024, "japanese", 6.5, &stop)?;
+        assert_eq!(deeper.jobs.len(), 2);
+        assert!(deeper.jobs.iter().all(|job| job.request.max_visits == 1024));
+        assert!(create(&project, &analysis, &config, 200, "japanese", 6.5, &stop).is_err());
+        assert_eq!(load(&project)?.unwrap().jobs[0].run_id, deeper.jobs[0].run_id);
         Ok(())
     }
 

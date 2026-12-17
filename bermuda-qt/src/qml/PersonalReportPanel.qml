@@ -18,6 +18,12 @@ Frame {
     property string engine: ""
     property string remoteName: ""
     property int visitBudget: 200
+    property string standardRules: "japanese"
+    property real standardKomi: 6.5
+    property bool hasReference: false
+    property bool strictReports: false
+    signal changeStrict(bool value)
+    signal saveStandard(int visits, string rules, real komi)
     readonly property bool batchBusy: reportModel.batch_busy
     readonly property string batchStatus: {
         const status = reportModel.batch_status
@@ -45,15 +51,16 @@ Frame {
         try { return JSON.parse(reportModel.queue_json || "{}") }
         catch (error) { return ({}) }
     }
-    readonly property var allPendingIds: report.all_pending_ids || []
-    readonly property var importedPendingIds: report.selected_pending_ids || []
-    readonly property var batchOutstandingIds: batchSelectionIds.length
-        ? allPendingIds.filter(function(id) { return batchSelectionIds.indexOf(id) >= 0 })
-        : importedPendingIds
+    readonly property var allBatchIds: report.all_batch_ids || []
+    readonly property var importedBatchIds: report.selected_batch_ids || []
+    readonly property var batchScopeIds: batchSelectionIds.length
+        ? allBatchIds.filter(function(id) { return batchSelectionIds.indexOf(id) >= 0 })
+        : importedBatchIds
+    readonly property bool checkingAllImports: postImportChoices && sameSelection(batchSelectionIds, allBatchIds) && importSelectionDiffers
     readonly property bool importSelectionDiffers: {
         if (!postImportChoices) return false
-        if (allPendingIds.length !== importedPendingIds.length) return true
-        return allPendingIds.some(function(id) { return importedPendingIds.indexOf(id) < 0 })
+        if (allBatchIds.length !== importedBatchIds.length) return true
+        return allBatchIds.some(function(id) { return importedBatchIds.indexOf(id) < 0 })
     }
     function sameSelection(left, right) {
         return left.length === right.length && left.every(function(id) { return right.indexOf(id) >= 0 })
@@ -64,8 +71,9 @@ Frame {
     signal batchRequested(bool resume)
     function startBatch(resume) {
         pauseRequested = false
-        reportModel.startBatch(projectPath, resume, batchVisits.value, batchRules.currentText,
+        reportModel.startBatch(projectPath, resume, includeCompleted.checked, batchVisits.value, batchRules.currentText,
             batchKomi.text, executable, network, configuration, engine, remoteName)
+        includeCompleted.checked = false
     }
     property string openError: ""
     property var report: {
@@ -208,22 +216,33 @@ Frame {
         ColumnLayout {
             Layout.fillWidth: true
             spacing: 8
-            Label { text: qsTr("Analysis"); font.bold: true }
+            Flow {
+                Layout.fillWidth: true
+                CheckBox {
+                    text: qsTr("Matching settings only")
+                    checked: panel.strictReports
+                    enabled: panel.hasReference && !snapshotsDialog.loadingAnalysis && !reportModel.loading && !panel.batchBusy
+                    onToggled: panel.changeStrict(checked)
+                }
+                Label {
+                    text: panel.hasReference ? qsTr("Applies to reports, Trends and Chamber") : qsTr("Choose a standard run in Review to enable")
+                }
+            }
             Flow {
                 visible: panel.postImportChoices && !reportModel.loading && panel.importedIds.length > 0
                 Layout.fillWidth: true; spacing: 8
                 Button {
-                    highlighted: panel.sameSelection(panel.batchSelectionIds, panel.allPendingIds)
-                    text: qsTr("Analyse all pending games (%1)").arg(panel.allPendingIds.length)
-                    enabled: panel.allPendingIds.length > 0 && !panel.batchBusy
-                    onClicked: panel.chooseImportSelection(panel.allPendingIds)
+                    highlighted: panel.sameSelection(panel.batchSelectionIds, panel.allBatchIds)
+                    text: qsTr("All identified games (%1)").arg(panel.allBatchIds.length)
+                    enabled: panel.allBatchIds.length > 0 && !panel.batchBusy
+                    onClicked: panel.chooseImportSelection(panel.allBatchIds)
                 }
                 Button {
-                    visible: panel.importSelectionDiffers && panel.importedPendingIds.length > 0
-                    highlighted: panel.sameSelection(panel.batchSelectionIds, panel.importedPendingIds)
-                    text: qsTr("This import only (%1)").arg(panel.importedPendingIds.length)
-                    enabled: panel.importedPendingIds.length > 0 && !panel.batchBusy
-                    onClicked: panel.chooseImportSelection(panel.importedPendingIds)
+                    visible: panel.importSelectionDiffers && panel.importedBatchIds.length > 0
+                    highlighted: panel.sameSelection(panel.batchSelectionIds, panel.importedBatchIds)
+                    text: qsTr("This import only (%1)").arg(panel.importedBatchIds.length)
+                    enabled: panel.importedBatchIds.length > 0 && !panel.batchBusy
+                    onClicked: panel.chooseImportSelection(panel.importedBatchIds)
                 }
             }
             Label {
@@ -236,11 +255,11 @@ Frame {
                 spacing: 8
                 Button {
                     text: panel.queue.remaining > 0 ? qsTr("Resume batch (%1 games left)").arg(panel.queue.remaining)
-                        : panel.postImportChoices ? qsTr("Start analysis (%1 games)").arg(panel.batchOutstandingIds.length)
-                        : panel.batchSelectionIds.length ? qsTr("Start analysis (%1 games)").arg(panel.batchOutstandingIds.length)
-                        : panel.importedIds.length ? qsTr("Analyse imported games") : qsTr("Analyse pending games")
+                        : includeCompleted.checked ? qsTr("Analyse missing at batch settings") : panel.checkingAllImports ? qsTr("Analyse all pending games")
+                        : qsTr("Analyse pending games (%1)").arg((panel.report.pending_ids || []).length)
                     visible: !panel.batchBusy
-                    enabled: !reportModel.loading && (panel.queue.remaining > 0 || (panel.postImportChoices ? panel.batchOutstandingIds.length > 0 : (panel.batchOutstandingIds.length > 0 || (panel.report.pending || []).length + (panel.report.partial || 0) > 0)))
+                    enabled: !reportModel.loading && (panel.queue.remaining > 0 || ((includeCompleted.checked || panel.checkingAllImports)
+                        ? panel.batchScopeIds.length > 0 : (panel.report.pending_ids || []).length > 0))
                     onClicked: panel.batchRequested(panel.queue.remaining > 0)
                 }
                 Button {
@@ -290,7 +309,8 @@ Frame {
                 visible: panel.queue.remaining > 0 || batchSettings.visible
                 text: panel.queue.remaining > 0
                     ? qsTr("Saved queue · %1 visits · %2 rules. Resume uses its original settings. New imports do not join this queue.").arg(panel.queue.visits).arg(panel.queue.rules)
-                    : qsTr("Pending and partial games in this report · %1 visits · %2 rules · recorded komi (fallback %3). Matching checkpoints are reused; other saved runs are retained.").arg(batchVisits.value).arg(batchRules.currentText).arg(batchKomi.text)
+                    : !includeCompleted.checked ? qsTr("Only games without a completed analysis will be queued.")
+                    : qsTr("Skip completed matches · %1 visits · %2 rules · recorded komi (fallback %3). Matching checkpoints are reused; other saved runs are retained.").arg(batchVisits.value).arg(batchRules.currentText).arg(batchKomi.text)
             }
             Flow {
                 visible: panel.queue.remaining > 0
@@ -309,16 +329,28 @@ Frame {
             }
             GridLayout {
                 id: batchSettings
+                onVisibleChanged: if (!visible) includeCompleted.checked = false
                 visible: false
                 enabled: !(panel.queue.remaining > 0) && !reportModel.loading && !panel.batchBusy
                 columns: 2
                 Layout.fillWidth: true
+                CheckBox {
+                    id: includeCompleted
+                    Layout.columnSpan: 2
+                    text: qsTr("Include completed games with other settings")
+                }
                 Label { text: qsTr("Visits / position") }
                 SpinBox { id: batchVisits; from: 10; to: 100000; value: panel.visitBudget; editable: true }
                 Label { text: qsTr("Analysis rules") }
-                ComboBox { id: batchRules; model: ["japanese", "chinese", "aga", "tromp-taylor"] }
+                ComboBox { id: batchRules; currentIndex: Math.max(0, model.indexOf(panel.standardRules)); model: ["japanese", "chinese", "aga", "tromp-taylor"] }
                 Label { text: qsTr("Komi when absent from game") }
-                TextField { id: batchKomi; text: "6.5" }
+                TextField { id: batchKomi; text: String(panel.standardKomi) }
+                Button {
+                    text: qsTr("Save as standard")
+                    enabled: batchKomi.text.trim().length > 0 && Number.isFinite(Number(batchKomi.text))
+                    onClicked: panel.saveStandard(batchVisits.value, batchRules.currentText, Number(batchKomi.text))
+                }
+                Label { text: qsTr("Standard · %1 visits · %2 · fallback %3").arg(panel.visitBudget).arg(panel.standardRules).arg(panel.standardKomi); wrapMode: Text.Wrap; Layout.fillWidth: true }
             }
         }
         BusyIndicator { running: reportModel.loading; visible: running; Layout.alignment: Qt.AlignHCenter }
@@ -357,14 +389,17 @@ Frame {
                             const counts = []
                             const complete = panel.report.complete || 0
                             const partial = panel.report.partial || 0
-                            const pending = (panel.report.pending || []).length
+                            const different = (panel.report.pending || []).filter(function(g) { return g.different }).length
+                            const pending = (panel.report.pending || []).length - different
+                            if (different) counts.push(qsTr("%1 analysed with different settings").arg(different))
                             if (complete) counts.push(qsTr("%1 complete").arg(complete))
-                            if (partial) counts.push(qsTr("%1 partial").arg(partial))
+                            if (partial) counts.push(qsTr("%1 partially analysed (excluded)").arg(partial))
                             if (pending) counts.push(qsTr("%1 awaiting analysis").arg(pending))
                             return counts.join(" · ")
                         }
                         font.bold: true; wrapMode: Text.Wrap; Layout.fillWidth: true
                     }
+                    AnalysisSettingsNote { settings: panel.report.settings }
                     ProgressBar { Layout.fillWidth: true; from: 0; to: Math.max(1, panel.report.selected || 0); value: panel.report.complete || 0 }
                     Label {
                         visible: panel.importedIds.length ? panel.importedIds.length > (panel.report.selected || 0) : (panel.report.total || 0) > (panel.report.identified || 0)
@@ -380,7 +415,7 @@ Frame {
                 }
                 Label {
                     visible: panel.groups.length === 0 && panel.report.needs_names === false
-                    text: qsTr("No saved whole-game analysis in this selection yet. Use Analyse pending games, or expand Games below.")
+                    text: qsTr("No matching analysis in this selection. Expand Games to review saved alternatives.")
                     wrapMode: Text.Wrap; Layout.fillWidth: true
                 }
                 ColumnLayout {
@@ -417,7 +452,7 @@ Frame {
                     }
                     Label {
                         visible: aboutFigures.checked
-                        text: qsTr("Estimated points lost per move. Below 1 includes estimated gains. Partial games contribute only assessed moves. These estimates are not a playing-strength grade. Uses the latest saved whole-game analysis for each selected game, including different visit budgets and komi values.")
+                        text: qsTr("Estimated points lost per move. Below 1 includes estimated gains. Only complete analyses contribute. These estimates are not a playing-strength grade.")
                         wrapMode: Text.Wrap; Layout.fillWidth: true
                     }
                 }
@@ -440,13 +475,13 @@ Frame {
                             onClicked: panel.openGame(modelData)
                         }
                     }
-                    Label { visible: (panel.report.pending || []).length > 0; text: qsTr("Awaiting analysis"); font.pixelSize: 18; font.bold: true }
+                    Label { visible: (panel.report.pending || []).length > 0; text: qsTr("Without matching analysis"); font.pixelSize: 18; font.bold: true }
                     Repeater {
                         model: panel.report.pending || []
                         delegate: ItemDelegate {
                             required property var modelData
                             Layout.fillWidth: true
-                            text: modelData.title + " · " + (modelData.date || qsTr("Undated"))
+                            text: modelData.title + " · " + (modelData.different ? (modelData.version_changed ? qsTr("KataGo version changed or unknown") : qsTr("Analysed with different settings")) : qsTr("Awaiting analysis"))
                             onClicked: panel.openGame(modelData)
                         }
                     }

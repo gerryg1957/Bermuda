@@ -79,11 +79,11 @@ ColumnLayout {
     }
     Label {
         visible: !view.compact || trendDetails.checked
-        text: view.selectedAnalysisKey === "*" ? qsTr("Uses the latest saved analysis for each game; no new KataGo run is needed.") : qsTr("Komi values are combined. Analysis depth, engine, network, configuration, rules and board size stay separate. Uses the latest saved analysis for each game; no new KataGo run is needed.")
+        text: view.selectedAnalysisKey === "*" ? qsTr("Uses complete analysis for each game. No new KataGo run is needed.") : qsTr("Komi values are combined. Analysis depth, engine, network, configuration, rules and board size stay separate. Uses complete analysis for each game. No new KataGo run is needed.")
         Layout.fillWidth:true; wrapMode:Text.Wrap
     }
     Label {
-        text: view.errorMessage || view.prepared.error || (view.report.needs_names ? qsTr("Set up your names before viewing personal trends.") : view.points.length === 0 ? qsTr("No games with assessed personal moves for this analysis in the selected period.") : view.points.filter(function(p) { return p.percent !== null }).length < 2 ? qsTr("Only one point has assessed moves. Choose a wider period or a smaller grouping to see a trend.") : "")
+        text: view.errorMessage || view.prepared.error || (view.report.needs_names ? qsTr("Set up your names before viewing personal trends.") : !view.prepared.contributing ? qsTr("No games with assessed personal moves for this analysis in the selected period.") : view.points.filter(function(p) { return p.percent !== null }).length < 2 ? qsTr("Only one point has assessed moves. Choose a wider period or a smaller grouping to see a trend.") : "")
         visible:text.length>0; Layout.fillWidth:true; wrapMode:Text.Wrap; color:"#805600"
     }
     Flow {
@@ -169,18 +169,21 @@ ColumnLayout {
         }
     }
     Label {
-        text: qsTr("%1 contributing / %2 games in range · %3 awaiting analysis · %4 with other analysis settings · %5 without assessed personal moves · %6 undated omitted")
-            .arg(view.prepared.contributing || 0).arg(view.prepared.games || 0).arg(view.prepared.pending || 0)
-            .arg(view.prepared.other || 0).arg(view.prepared.unassessed || 0).arg(view.prepared.undated || 0)
+        visible: !view.errorMessage && !view.report.needs_names && !view.prepared.error
+        text: Live.summary(view.prepared, !!view.from || !!view.to
+                           || (view.groupingMode === "week" && isFinite(Live.day(view.weeklyAnchor))))
         Layout.fillWidth:true; wrapMode:Text.Wrap
     }
     Button { id: trendDetails; text: qsTr("Trend details"); checkable: true; visible: view.compact }
+    AnalysisSettingsNote {
+        settings: (!view.compact || trendDetails.checked) ? view.prepared.settings : null
+    }
     Label {
         visible: !view.compact || trendDetails.checked
         text: (view.gameOrder ? qsTr("Games are equally spaced in date order; games on the same date use a stable order, not their unknown playing times.")
             : view.groupingMode === "each" ? qsTr("Points use game dates. Games on the same date can overlap; choose Game order to spread them out.")
             : qsTr("Weekly/monthly points mark the period start. Hollow circles mark the unfinished week; gaps have no assessed moves. Blocks end on their last game date."))
-            + " " + qsTr("Percentages use assessed personal moves, including partial games. Opponents, colour and handicap can affect the trend.")
+            + " " + qsTr("Percentages use assessed personal moves, from complete analyses. Opponents, colour and handicap can affect the trend.")
         Layout.fillWidth:true; wrapMode:Text.Wrap
     }
     ScrollView {

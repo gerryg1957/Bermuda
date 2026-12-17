@@ -6,13 +6,31 @@ use serde_json::{Value, json};
 use crate::{Colour, analysis_position_from_states, game_analysis::{AnalysisStore, GameAnalysis}, project::Project};
 
 pub(crate) fn settings_key(run: &GameAnalysis) -> Result<String> {
-    // Local engines give their file hashes here, exactly as before.
+    // Keep the tuple shape used by Trends, grouping identified rebuilds by version.
     let (engine, network, config) = run.provenance.identity();
+    let engine = run.provenance.katago_version.as_ref().filter(|v| !v.trim().is_empty()).unwrap_or(&engine);
+    let config = run.provenance.analytical_sha256.as_ref().unwrap_or(&config);
     Ok(serde_json::to_string(&(
         run.provenance.policy, &engine, &network, &config,
         &run.provenance.score_perspective, run.request.max_visits,
         &run.request.rules, run.request.komi, run.request.board_size,
     ))?)
+}
+
+/// Describe raw variation separately from compatibility and analytical grouping.
+pub(crate) fn settings_summary<'a>(runs: impl Iterator<Item=&'a GameAnalysis>) -> Value {
+    use std::collections::BTreeSet;
+    let (mut visits, mut engines, mut networks, mut configs) =
+        (BTreeSet::new(), BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
+    for run in runs.filter(|run| run.complete()) {
+        visits.insert(run.request.max_visits);
+        let (engine, network, config) = run.provenance.identity();
+        engines.insert((engine, &run.provenance.katago_version));
+        networks.insert(network);
+        configs.insert(config);
+    }
+    json!({"mixed": ([visits.len(), engines.len(), networks.len(), configs.len()].into_iter().any(|n| n > 1)),
+        "visits": visits, "engines": engines.len(), "networks": networks.len(), "configs": configs.len()})
 }
 
 fn loss_bucket(loss: f64) -> usize {
@@ -36,12 +54,38 @@ pub fn build_selected_with_limit(project: &Project, analysis_path: &Path, select
         return Ok(json!({"needs_names": true}));
     }
     let (evidence, total, identified) = saved_evidence(project, analysis_path, selected, limit)?;
-    summarise(&evidence, total, identified)
+    let mut report = summarise(&evidence, total, identified)?;
+    // Live Trends can narrow the date range after loading. Preserve raw build
+    // differences even when the reporting key groups equivalent rebuilds.
+    for (_, run) in &evidence {
+        if let Some(run) = run.as_ref().filter(|r| r.complete()) {
+            let (engine, network, config) = run.provenance.identity();
+            report["run_settings"][&run.run_id] = json!([[engine, run.provenance.katago_version], network, config]);
+        }
+    }
+    Ok(report)
 }
 
 /// Canonical My Games needing whole-game analysis for a selection. Partial runs
 /// remain eligible so the batch worker can resume their saved positions.
 pub fn outstanding_game_ids(project: &Project, analysis_path: &Path, selected: &[i64], limit: usize) -> Result<Vec<i64>> {
+    let ids = identified_game_ids(project, selected, limit)?;
+    if ids.is_empty() || !analysis_path.is_file() { return Ok(ids); }
+    let game_store = project.game_store()?;
+    let positions = ids.iter().map(|id| {
+        let states = game_store.positions(*id)?;
+        analysis_position_from_states(&states, states.len().saturating_sub(1))
+    }).collect::<Result<Vec<_>>>()?;
+    let catalogue = project.catalogue()?;
+    let komis = ids.iter().map(|id| Ok(catalogue.get(*id)?.komi)).collect::<Result<Vec<_>>>()?;
+    let coverage = AnalysisStore::coverage_with_komi(analysis_path, &positions, &komis)?;
+    Ok(ids.into_iter().zip(coverage).filter_map(|(id, saved)|
+        saved.filter(|run| run.completed >= run.total).is_none().then_some(id)
+    ).collect())
+}
+
+/// Batch scope before matching the explicitly requested engine and settings.
+pub fn identified_game_ids(project: &Project, selected: &[i64], limit: usize) -> Result<Vec<i64>> {
     let Some(me) = project.player_directory()?.personal_player_id()? else { return Ok(Vec::new()); };
     let db = Connection::open_with_flags(project.database_root().join("metadata.sqlite3"), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let sql = "SELECT s.game_id FROM game_sources s JOIN game_metadata m ON m.game_source_id=s.id
@@ -62,22 +106,14 @@ pub fn outstanding_game_ids(project: &Project, analysis_path: &Path, selected: &
     drop(rows);
     drop(query);
     drop(db);
-    if ids.is_empty() || !analysis_path.is_file() { return Ok(ids); }
-    let game_store = project.game_store()?;
-    let positions = ids.iter().map(|id| {
-        let states = game_store.positions(*id)?;
-        analysis_position_from_states(&states, states.len().saturating_sub(1))
-    }).collect::<Result<Vec<_>>>()?;
-    let coverage = AnalysisStore::coverage(analysis_path, &positions)?;
-    Ok(ids.into_iter().zip(coverage).filter_map(|(id, saved)|
-        saved.filter(|run| run.completed >= run.total).is_none().then_some(id)
-    ).collect())
+    Ok(ids)
 }
 
 /// Extract the pending and partial canonical game IDs from a report snapshot.
 pub fn outstanding_ids_in_report(report: &Value) -> Vec<i64> {
     if report["needs_names"] == true { return Vec::new(); }
     let mut ids = report["pending"].as_array().into_iter().flatten()
+        .filter(|game| game["saved_complete"] != true)
         .filter_map(|game| game["game_id"].as_i64()).collect::<Vec<_>>();
     for game in report["groups"].as_array().into_iter().flatten()
         .flat_map(|group| group["analysed"].as_array().into_iter().flatten()) {
@@ -127,17 +163,23 @@ pub(crate) fn saved_evidence(project: &Project, analysis_path: &Path, selected: 
         positions.push(analysis_position_from_states(&states, states.len().saturating_sub(1))?);
     }
     let store = if analysis_path.is_file() { Some(AnalysisStore::open(analysis_path)?) } else { None };
+    let rows = games.iter().map(|(id, _)| catalogue.get(*id)).collect::<Result<Vec<_>>>()?;
+    let komis = rows.iter().map(|game| game.komi).collect::<Vec<_>>();
     let ids = match &store {
-        Some(store) => store.latest_whole_game_ids(&positions)?,
+        Some(store) => store.select(&positions, &komis)?,
         None => vec![None; games.len()],
     };
     let mut evidence = Vec::new();
-    for ((game_id, colour), run_id) in games.iter().zip(ids) {
-        let game = catalogue.get(*game_id)?;
+    for (((game_id, colour), coverage), game) in games.iter().zip(ids).zip(rows) {
         let title = format!("{} — {}", game.black_player_display.as_deref().unwrap_or("Black"), game.white_player_display.as_deref().unwrap_or("White"));
-        let metadata = json!({"game_id": game_id, "title": title, "date": game.game_date,
+        let metadata = json!({
+            "saved_complete": coverage.as_ref().is_some_and(|s| s.completed == s.total),
+            "different": coverage.as_ref().is_some_and(|s| !s.included),
+            "version_changed": coverage.as_ref().is_some_and(|s| s.version_changed),
+            "game_id": game_id, "title": title, "date": game.game_date,
             "colour": colour, "result": game.result, "black_rank": game.black_rank, "white_rank": game.white_rank});
-        let run = run_id.map(|id| store.as_ref().expect("saved ID requires store").load(&id)).transpose()?;
+        let run = coverage.filter(|s| s.included)
+            .map(|s| store.as_ref().expect("saved ID requires store").load(&s.run_id)).transpose()?;
         evidence.push((metadata, run));
     }
     Ok((evidence, total, identified))
@@ -176,11 +218,12 @@ pub(crate) fn summarise_with_komi_pooling(evidence: &[(Value, Option<GameAnalysi
             "games": 0, "decisions": 0, "buckets": [0,0,0,0], "examples": [], "win_examples": [], "analysed": []
         }));
         if pool_komi && group["komi"] != json!(run.request.komi) { group["komi"] = json!("varies by game"); }
-        group["games"] = json!(group["games"].as_u64().unwrap() + 1);
+        if run.complete() { group["games"] = json!(group["games"].as_u64().unwrap() + 1); }
         group["analysed"].as_array_mut().unwrap().push(json!({
             "game_id": game_id, "run_id": run_id, "title": title, "date": game["date"],
             "colour": colour, "result": game["result"], "complete": run.complete(), "positions": run.results.len(), "total": run.total()
         }));
+        if !run.complete() { continue; }
         let mut game_buckets = [0u64; 4];
         for decision in run.decisions() {
             if decision["player"] != json!(colour) { continue; }
@@ -211,7 +254,7 @@ pub(crate) fn summarise_with_komi_pooling(evidence: &[(Value, Option<GameAnalysi
         game_summary["buckets"] = json!(game_buckets);
         game_summary["decisions"] = json!(game_buckets.iter().sum::<u64>());
     }
-    Ok(json!({"needs_names": false, "total": total, "identified": identified,
+    Ok(json!({"settings": settings_summary(evidence.iter().filter_map(|(_, run)| run.as_ref())), "needs_names": false, "total": total, "identified": identified,
         "selected": evidence.len(), "complete": complete, "partial": partial,
         "pending": pending, "groups": groups.into_values().collect::<Vec<_>>() }))
 }
@@ -295,7 +338,7 @@ mod tests {
             run_id: "test-run".into(), title: "Test".into(), focus_turn: None,
             request: AnalysisRequest { id: "test".into(), board_size: position.board_size,
                 initial_stones: position.initial_stones.clone(), initial_player: position.initial_player,
-                moves: position.moves.clone(), rules: "japanese".into(), komi: 6.5, max_visits: 10 },
+                moves: position.moves.clone(), rules: "japanese".into(), komi: 6.5, max_visits: 200 },
             provenance: Provenance { policy: 1, bermuda_version: "test".into(), executable: "missing".into(),
                 engine_sha256: "engine".into(), network: "missing".into(), network_sha256: "network".into(),
                 config: "missing".into(), config_sha256: "config".into(), score_perspective: "Black".into(), created_at: 1, ..Default::default() },
@@ -310,7 +353,7 @@ mod tests {
             if turn == 1 {
                 let partial = build(&project, &path)?;
                 assert_eq!(partial["partial"], 1);
-                assert_eq!(partial["groups"][0]["decisions"], 1);
+                assert_eq!(partial["groups"][0]["decisions"], 0);
                 assert_eq!(outstanding_game_ids(&project, &path, &[], 0)?, vec![game_id]);
             }
         }
@@ -345,11 +388,11 @@ mod tests {
         other_settings.request.max_visits = 100;
         assert_ne!(settings_key(&run)?, settings_key(&other_settings)?);
         // Saved reports group local runs by this key: it must not change.
-        assert_eq!(settings_key(&run)?, r#"[1,"engine","network","config","Black",10,"japanese",6.5,19]"#);
+        assert_eq!(settings_key(&run)?, r#"[1,"engine","network","config","Black",200,"japanese",6.5,19]"#);
         let mut remote = run.clone();
         remote.provenance.katago_version = Some("1.18.1".into());
         remote.provenance.remote = Some(crate::game_analysis::RemoteEngine { name: "cloud".into(), identity: None });
-        assert_eq!(settings_key(&remote)?, r#"[1,"1.18.1","cloud","","Black",10,"japanese",6.5,19]"#);
+        assert_eq!(settings_key(&remote)?, r#"[1,"1.18.1","cloud","","Black",200,"japanese",6.5,19]"#);
         // Linking both colours must not silently report both as the player.
         directory.save_my_names(Some(me), "Me", &[(source, "opponent".into())])?;
         assert_eq!(build(&project, &path)?["identified"], 0);

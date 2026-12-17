@@ -32,8 +32,22 @@ function comparableKey(key) {
 }
 function assessed(game) {
     const counts = game.buckets || [], n = game.decisions || 0
-    return n > 0 && counts.length === 4 && counts.every(function(v) { return Number.isFinite(v) && v >= 0 })
+    return game.complete === true && n > 0 && counts.length === 4 && counts.every(function(v) { return Number.isFinite(v) && v >= 0 })
         && counts.reduce(function(a,b) { return a+b },0) === n
+}
+function contributingSettings(report, contributing) {
+    const visits = new Set(), engines = new Set(), networks = new Set(), configs = new Set()
+    contributing.forEach(function(g) {
+        visits.add(g.visits)
+        const raw = (report.run_settings || {})[g.run_id]
+        if (!raw) return
+        engines.add(JSON.stringify(raw[0]))
+        networks.add(raw[1])
+        configs.add(raw[2])
+    })
+    return {mixed: Math.max(visits.size, engines.size, networks.size, configs.size) > 1,
+        visits: Array.from(visits).sort(function(a,b) { return a-b }),
+        engines: engines.size, networks: networks.size, configs: configs.size}
 }
 function settings(report, from, to) {
     const result = [], byKey = {}, start = from ? day(from) : -Infinity, end = to ? day(to) : Infinity
@@ -52,8 +66,7 @@ function settings(report, from, to) {
     })
     return result.sort(function(a,b) { return b.visits-a.visits || String(a.rules).localeCompare(String(b.rules)) || String(a.key).localeCompare(String(b.key)) })
 }
-// Explicit opt-in overview across depth and engine changes. Each game already
-// has only its latest saved analysis in the live report.
+// The overview uses one selected run per game across depths and engine builds.
 function allOption(report, from, to) {
     const options = settings(report, from, to)
     if (!options.length) return []
@@ -83,7 +96,8 @@ function prepare(report, key, bucket, from, to, grouping, blockSize, weeklyAncho
         let bin = byKey[binKey]
         if (!bin) { bin = {name:name,time:t,from:g.date,to:g.date,games:[],moves:0,count:0,complete:0,partial:0,pending:0,other:0}; byKey[binKey]=bin; bins.push(bin) }
         bin.to=g.date; bin.games.push(g)
-        if (!g.key) bin.pending++
+        if (g.different) bin.other++
+        else if (!g.key) bin.pending++
         else if (!matches(g)) bin.other++
         else {
             if (g.complete) bin.complete++; else bin.partial++
@@ -124,9 +138,34 @@ function prepare(report, key, bucket, from, to, grouping, blockSize, weeklyAncho
                 : new Date(b.time).getUTCFullYear()*12+new Date(b.time).getUTCMonth()
                   -new Date(points[i-1].time).getUTCFullYear()*12-new Date(points[i-1].time).getUTCMonth()===1))
     })
-    return {error:"",points:points,undated:all.filter(function(g) {return !isFinite(day(g.date))}).length,
+    return {settings:contributingSettings(report, contributing),error:"",points:points,undated:all.filter(function(g) {return !isFinite(day(g.date))}).length,
         games:dated.length,contributing:contributing.length,
-        pending:dated.filter(function(g) {return !g.key}).length,
-        other:dated.filter(function(g) {return g.key && !matches(g)}).length,
+        pending:dated.filter(function(g) {return !g.key && !g.different}).length,
+        other:dated.filter(function(g) {return g.different || (g.key && !matches(g))}).length,
         unassessed:dated.filter(function(g) {return matches(g) && !assessed(g)}).length}
+}
+
+function summary(p, dateLimited) {
+    if (p.error) return ""
+    // Undated games cannot be assigned to a particular date range.
+    const total = p.games + (dateLimited ? 0 : p.undated)
+    let headline
+    if (!total)
+        headline = dateLimited ? qsTr("No games in this date range.") : qsTr("No games selected.")
+    else if (p.contributing === total)
+        headline = total === 1 ? qsTr("1 game included.") : qsTr("All %1 games included.").arg(total)
+    else
+        headline = total === 1 ? qsTr("0 of 1 game included.")
+                               : qsTr("%1 of %2 games included.").arg(p.contributing).arg(total)
+
+    const reasons = []
+    if (p.pending) reasons.push(qsTr("%1 awaiting analysis").arg(p.pending))
+    if (p.other) reasons.push(qsTr("%1 excluded by analysis settings").arg(p.other))
+    if (p.unassessed) reasons.push(qsTr("%1 without complete analysis of your moves").arg(p.unassessed))
+    if (p.undated && !dateLimited) reasons.push(qsTr("%1 without a recorded date").arg(p.undated))
+    if (reasons.length) headline += "\n" + reasons.join(" · ")
+    if (p.undated && dateLimited)
+        headline += "\n" + (p.undated === 1 ? qsTr("1 undated game outside this count.")
+                                          : qsTr("%1 undated games outside this count.").arg(p.undated))
+    return headline
 }

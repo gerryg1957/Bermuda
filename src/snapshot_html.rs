@@ -83,7 +83,10 @@ body{font:16px/1.5 system-ui,sans-serif;color:#202e35;max-width:1050px;margin:32
     }
     out.push_str(&visual_summary(s)?);
     out.push_str("<p class=\"next no-print\"><strong>What next?</strong> Explore these positions in Bermuda. Different groups with comparable analysis can help you investigate changes in play. Deeper analysis of the same games improves the evidence. A recurring weakness still needs investigation.</p><section class=details><h2>Detailed tables</h2>");
-    out.push_str("<p>This is a fixed copy of saved evidence, not a live report. New imports, name edits and later analysis do not change it. Names and your colour are those saved with this group. Partial games contribute only assessed moves.</p><h2>Games in this group</h2><table><thead><tr><th>Date</th><th>Black</th><th>White</th><th>You</th><th>Result</th><th>Coverage</th></tr></thead><tbody>");
+    out.push_str("<p>This is a fixed copy of saved evidence, not a live report. New imports, name edits and later analysis do not change it. Names and your colour are those saved with this group. ");
+    out.push_str(if s.report["complete_only"] == true { "Only complete analyses contribute to summaries." }
+        else { "Partial games contribute only assessed moves." });
+    out.push_str("</p><h2>Games in this group</h2><table><thead><tr><th>Date</th><th>Black</th><th>White</th><th>You</th><th>Result</th><th>Coverage</th></tr></thead><tbody>");
     for (m, run) in s.group.members.iter().zip(&s.runs) {
         let coverage = if m.colour.is_none() {
             format!("Excluded: {}", m.identity_status)
@@ -99,6 +102,8 @@ body{font:16px/1.5 system-ui,sans-serif;color:#202e35;max-width:1050px;margin:32
                     run.results.len(),
                     run.total()
                 ),
+                None if s.report["pending"].as_array().is_some_and(|games| games.iter()
+                    .any(|g| g["game_id"] == m.game_id && g["different"] == true)) => "Analysed with different settings".into(),
                 None => "Awaiting analysis".into(),
             }
         };
@@ -346,7 +351,7 @@ fn visual_summary(s: &Snapshot) -> Result<String> {
         "<h2>Analysis coverage · {} games</h2>",
         s.group.members.len()
     );
-    out.push_str(&coverage_chart(
+    let coverage = coverage_chart(
         [
             r["complete"].as_u64().unwrap_or(0),
             r["partial"].as_u64().unwrap_or(0),
@@ -354,7 +359,10 @@ fn visual_summary(s: &Snapshot) -> Result<String> {
             r["excluded"].as_u64().unwrap_or(0),
         ],
         s.group.members.len(),
-    ));
+    );
+    if r["complete_only"] == true {
+        out.push_str(&coverage.replace("Awaiting analysis", "Without matching analysis"));
+    } else { out.push_str(&coverage); }
     let groups = r["groups"].as_array().map(Vec::as_slice).unwrap_or(&[]);
     if groups.is_empty() {
         out.push_str("<p>No saved analysis to chart yet. Analyse these games in Bermuda, then preserve a new snapshot. This copy will remain unchanged.</p>");
@@ -384,7 +392,11 @@ fn visual_summary(s: &Snapshot) -> Result<String> {
             std::array::from_fn(|i| g["buckets"][i].as_u64().unwrap_or(0)),
             g["decisions"].as_u64().unwrap_or(0),
         ));
-        out.push_str("<p class=muted>Share of assessed personal moves, including partial games. Below 1 includes estimated gains. This is not a strength grade.</p></div>");
+        if r["complete_only"] == true {
+            out.push_str("<p class=muted>Share of assessed personal moves in complete analyses. Below 1 includes estimated gains. This is not a strength grade.</p></div>");
+        } else {
+            out.push_str("<p class=muted>Share of assessed personal moves, including partial games. Below 1 includes estimated gains. This is not a strength grade.</p></div>");
+        }
         let selected = highlighted(g);
         if !selected.is_empty() {
             let by_win = g["win_examples"].as_array().is_some_and(|a| !a.is_empty());
@@ -607,6 +619,7 @@ pub(crate) fn pdf_data(s: &Snapshot) -> Result<serde_json::Value> {
     Ok(json!({
         "title":report_title(s), "heading":s.group.name, "subtitle":s.label,
         "saved":timestamp(s.created_at), "total":s.group.members.len(),
+        "complete_only":report["complete_only"] == true,
         "coverage":[report["complete"].as_u64().unwrap_or(0),report["partial"].as_u64().unwrap_or(0),
             report["pending"].as_array().map_or(0,Vec::len) as u64,report["excluded"].as_u64().unwrap_or(0)],
         "unfinished":report["period"]["unfinished"] == true,

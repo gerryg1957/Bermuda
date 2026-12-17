@@ -39,6 +39,7 @@ fn main() {
             .qml_file("src/qml/OgsImportDialog.qml")
             .qml_file("src/qml/GameList.qml")
             .qml_file("src/qml/GameAnalysisCell.qml")
+            .qml_file("src/qml/AnalysisSettingsNote.qml")
             .qml_file("src/qml/GoBoard.qml")
             .qml_file("src/qml/ReplyInfluenceAnalysis.qml"),
     )

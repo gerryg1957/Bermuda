@@ -1339,7 +1339,23 @@ ApplicationWindow {
         configuration: katagoSettings.config
         engine: katagoSettings.engine
         remoteName: katagoSettings.remote_name
-        visitBudget: uiSettings.katagoVisitBudget
+        visitBudget: uiSettings.standardVisits || uiSettings.katagoVisitBudget
+        standardRules: uiSettings.standardRules
+        hasReference: uiSettings.standardReference.length > 0
+        strictReports: uiSettings.strictReports
+        onChangeStrict: function(value) {
+            uiSettings.strictReports = value
+            root.applyStandardAnalysis()
+            personalReport.refresh()
+        }
+        standardKomi: uiSettings.standardKomi
+        onSaveStandard: function(visits, rules, komi) {
+            uiSettings.standardVisits = visits
+            uiSettings.standardRules = rules
+            uiSettings.standardKomi = komi
+            root.applyStandardAnalysis()
+            personalReport.refresh()
+        }
         reviewTitle: root.reviewFromPersonalReport && !root.navigationHomeVisible
             && wholeGameReview.controller === gameController && wholeGameReview.matchesLoaded
             ? wholeGameReview.gameTitle + (boardPane.selectedGame && boardPane.selectedGame.myColour
@@ -1382,7 +1398,7 @@ ApplicationWindow {
         root.reviewFromPersonalReport = false
         wholeGameReview.positionOnly = false
         wholeGameReview.controller = gameController
-        wholeGameReview.komi = gameController.komi.length ? gameController.komi : "6.5"
+        wholeGameReview.komi = gameController.komi.length ? gameController.komi : String(uiSettings.standardKomi)
         wholeGameReview.beginReview()
         // Viewing saved work does not depend on the currently selected engine.
         // Leave an active run alone; Start/resume retains strict compatibility.
@@ -1454,7 +1470,14 @@ ApplicationWindow {
         configuration: katagoSettings.config
         engine: katagoSettings.engine
         remoteName: katagoSettings.remote_name
-        visitBudget: uiSettings.katagoVisitBudget
+        visitBudget: uiSettings.standardVisits || uiSettings.katagoVisitBudget
+        standardRules: uiSettings.standardRules
+        onUseReference: function(reference, visits, rules) {
+            uiSettings.standardReference = reference
+            uiSettings.standardVisits = visits
+            uiSettings.standardRules = rules
+            root.applyStandardAnalysis()
+        }
         onNavigate: function(moveNumber) {
             if (controller === gameController && controller.wholeGameMatchesLoaded())
                 boardPane.showMove(moveNumber)
@@ -4129,6 +4152,11 @@ menuBar: MenuBar {
         property var trialStudySplitState
         property real studyCommentHeight: 240
         property int katagoVisitBudget: 200
+        property int standardVisits: 0
+        property string standardRules: "japanese"
+        property real standardKomi: 6.5
+        property string standardReference: ""
+        property bool strictReports: false
         property var browserSplitViewStateV3
         property var studySplitViewStateV1
     }
@@ -4152,7 +4180,13 @@ menuBar: MenuBar {
         property string remote_executable: ""
     }
 
+    function applyStandardAnalysis() {
+        gameController.setStandardAnalysis(uiSettings.standardVisits, uiSettings.standardRules,
+                                           uiSettings.standardKomi, uiSettings.standardReference, uiSettings.strictReports)
+    }
     Component.onCompleted: {
+        if (!uiSettings.standardVisits) uiSettings.standardVisits = uiSettings.katagoVisitBudget
+        applyStandardAnalysis()
         Qt.callLater(root.refreshDatabaseContinuation)
         if (root.startupSmokeTest) {
             Qt.callLater(function() {

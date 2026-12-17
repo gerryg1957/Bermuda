@@ -356,10 +356,14 @@ impl ffi::GameListModel {
                 }
                 let analysis = crate::app::katago_working_directory().map_err(anyhow::Error::msg)?
                     .join("game-analysis.sqlite3");
-                let coverage = bermuda::game_analysis::AnalysisStore::coverage(&analysis, &positions)?;
+                let catalogue = project.catalogue()?;
+                let komis = ids.iter().map(|id| Ok(catalogue.get(*id)?.komi)).collect::<anyhow::Result<Vec<_>>>()?;
+                let coverage = bermuda::game_analysis::AnalysisStore::coverage_with_komi(&analysis, &positions, &komis)?;
                 let mut states = serde_json::Map::new();
                 for (id, saved) in ids.into_iter().zip(coverage) {
                     states.insert(id.to_string(), saved.map(|s| serde_json::json!({
+                        "version_changed": s.version_changed,
+                        "different": !s.compatible,
                         "state": if s.completed >= s.total { "complete" } else { "partial" },
                         "completed": s.completed, "total": s.total, "run_id": s.run_id
                     })).unwrap_or_else(|| serde_json::json!({"state": "none"})));

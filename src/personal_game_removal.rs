@@ -71,7 +71,7 @@ mod tests {
         let restored = AnalysisStore::open(&analysis_path)?.latest_for_position(&position, None)?.unwrap();
         assert_eq!(restored.run_id, run.run_id);
         let report = personal_report::build(&project, &analysis_path)?;
-        assert_eq!(report["partial"], 1);
+        assert_eq!(report["pending"][0]["different"], true);
         Ok(())
     }
 

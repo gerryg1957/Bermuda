@@ -63,9 +63,9 @@ public:
         }
         y+=5;
     }
-    void coverage(const QJsonArray &counts, double total) {
+    void coverage(const QJsonArray &counts, double total, bool standard) {
         room(55);
-        const QStringList labels={"Complete","Partial","Awaiting analysis","Unidentified"};
+        const QStringList labels={"Complete","Partial",standard ? "Without matching analysis" : "Awaiting analysis","Unidentified"};
         const QColor colours[]={QColor("#32877d"),QColor("#6b93ae"),QColor("#b58a45"),QColor("#9c9c9c")};
         p.fillRect(QRectF(36,y,width,15),QColor("#edf0f2"));
         qreal x=36;
@@ -141,7 +141,7 @@ public:
         if (data["unfinished"].toBool()) text("Unfinished period when saved.",10,true);
         const double total=data["total"].toDouble();
         text(QString("Analysis coverage · %1 games").arg(total,0,'f',0),13,true);
-        coverage(data["coverage"].toArray(),total);
+        coverage(data["coverage"].toArray(),total,data["complete_only"].toBool());
         if (total==0) text("No games in this period. This is a gap in play, not a zero move-quality score.");
         const auto groups=data["groups"].toArray();
         if (groups.isEmpty()) text("No saved analysis to chart in this report.");
@@ -151,7 +151,7 @@ public:
             text(group["heading"].toString(),13,true);
             text(group["description"].toString(),9);
             losses(group["buckets"].toArray(),group["moves"].toDouble());
-            text("Share of assessed personal moves, including partial games. Below 1 includes estimated gains. This is not a strength grade.",9);
+            text(data["complete_only"].toBool() ? "Only complete analyses contribute. Below 1 includes estimated gains. This is not a strength grade." : "Share of assessed personal moves, including partial games. Below 1 includes estimated gains. This is not a strength grade.",9);
             const auto cards=group["cards"].toArray();
             if (cards.isEmpty()) { text("No saved decisions above the report thresholds.");continue; }
             room(320);

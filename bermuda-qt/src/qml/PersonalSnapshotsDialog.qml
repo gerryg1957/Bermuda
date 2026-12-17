@@ -205,7 +205,7 @@ Dialog {
                         contentItem: ColumnLayout {
                         Label { Layout.fillWidth: true; wrapMode: Text.Wrap; text: modelData.group_name + " — " + modelData.label + " (#" + modelData.id + ")\n"
                             + dialog.dateText(modelData.created_at) + " · "
-                            + qsTr("%1 complete · %2 partial · %3 awaiting · %4 excluded")
+                            + (modelData.report.complete_only ? qsTr("%1 complete · %2 partial · %3 without matching results · %4 excluded") : qsTr("%1 complete · %2 partial · %3 awaiting · %4 excluded"))
                                 .arg(modelData.report.complete).arg(modelData.report.partial)
                                 .arg((modelData.report.pending || []).length).arg(modelData.report.excluded || 0)
                         }
@@ -290,7 +290,7 @@ Dialog {
                                 contentItem: ColumnLayout {
                                     Label { text: modelData.label + " · " + dialog.dateText(modelData.created_at); font.bold: true; wrapMode: Text.Wrap; Layout.fillWidth: true }
                                     Label {
-                                        text: qsTr("%1 complete · %2 partial · %3 awaiting · %4 excluded")
+                                        text: (modelData.report.complete_only ? qsTr("%1 complete · %2 partial · %3 without matching results · %4 excluded") : qsTr("%1 complete · %2 partial · %3 awaiting · %4 excluded"))
                                             .arg(modelData.report.complete).arg(modelData.report.partial)
                                             .arg((modelData.report.pending || []).length).arg(modelData.report.excluded || 0)
                                         wrapMode: Text.Wrap; Layout.fillWidth: true

@@ -250,20 +250,62 @@ by this change.
 
 ### Reopening saved evidence
 
-**Open latest saved** loads the newest non-empty report for the exact loaded
-game history and review scope. Whole-game mode finds a whole-game report;
-position mode finds a report for the displayed turn. It restores the saved
-rules, komi, visit budget and deeper-candidate refinements without starting
-KataGo or requiring the original engine/network/configuration files.
+**Open preferred analysis** uses the same whole-game selection as My Games.
+**Analysis → Choose saved analysis…** opens any non-empty whole-game run
+for the loaded history. Opening restores saved settings and refinements without
+requiring engine files. Focused Review still opens the newest result for that
+turn. **About these estimates** includes technical details.
 
-The newest report can be partial. Whole-game navigation moves to a saved
-position if the current move is beyond its progress. Further analysis still
-requires a working engine and the appropriate settings. Selecting among older
-reports is separate future work.
+### Standard whole-game analysis
 
-- Saved-run browsing and comparison of old settings, including runs whose
-  engine files are no longer installed.
-- Human-readable engine version and full configuration-include provenance.
+The first startup with this feature copies the existing position visit budget
+(200 on a new installation). Later position investigations and temporary
+Review or batch edits leave that preference independent. Use **Report card →
+Batch settings → Save as standard** to set visits, rules and fallback komi.
+Recorded komi takes precedence. The catalogue has no separate rules field,
+so choose the appropriate rules and compare only matching saved requests.
+
+**Analysis → Use saved run as standard** in Review pins the engine, network,
+configuration, policy, perspective, rules and visits of an identified complete
+run. The game's komi is not copied to other games. To change the reference,
+select another saved run. Bermuda never picks a reference from the store.
+
+Selection first requires an exact board, setup, initial player and move
+history. Focused searches and empty runs are ignored. Completed runs always
+precede partial runs. Within each class, prefer suitable evidence, then
+standard-compatible evidence, then the lexicographically smallest run ID.
+Neither creation date nor greater depth breaks a tie. Review can open a
+saved game even when no result qualifies for reporting.
+
+Suitable evidence uses the selected rules, recorded komi (or the fallback),
+current analysis policy, Black score perspective and identifiable engine,
+network and configuration. A pinned network must match. Without a pin the
+preferred budget defines the standard among suitable runs. With a pin the
+preferred budget and reporting compatibility below must both match.
+
+### Reporting compatibility
+
+Report Card, live Trends, Chamber and new snapshots use complete suitable
+runs by default. **Mixed analysis settings** shows visit budgets and counts
+of engine builds, networks and configurations on demand. These differences
+can affect estimates. Pooled results are descriptive comparisons.
+For a controlled comparison, pin a run in Review and select **Matching
+settings only** on Report Card. This shared filter excludes alternatives
+from reports without changing Review or starting analysis.
+
+Strict compatibility checks network, configuration, engine type, policy
+and perspective. A matching reported KataGo version allows different local
+binaries and hardware. Changed versions are separate. If a version is
+unavailable, the same local binary digest is required. Remote names alone
+are insufficient. Execution, checkpoints and queues retain exact identities.
+
+New local headers may also carry a digest of simple configuration assignments
+after removing logging, analysis concurrency, batch sizing and device selection.
+Search settings and unknown keys remain significant. Includes, ambiguous
+syntax and old headers without this digest require matching raw config hashes.
+Bermuda never infers old config contents from a mutable file path. This does
+not resolve transitive include contents. Exact file digests remain recorded.
+
 - Review explanatory wording and control arrangement after user reflection.
 - Broader saved-position comparisons beyond the implemented per-candidate
   refinements; keep focused searches distinct from the original score graph.
@@ -301,7 +343,7 @@ tracks board navigation even before matching analysis has been loaded.
 
 Saved analysis settings are explicitly labelled separately from settings for the
 next run. A fresh review without a matching saved report resets the rules to the
-existing Japanese default, rather than retaining another review's selection.
+standard whole-game selection (Japanese by default).
 Single-position review shows score and win estimate together; graph mode buttons
 are shown only in whole-game review.
 

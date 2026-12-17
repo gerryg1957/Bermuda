@@ -38,6 +38,9 @@ pub enum AnalysisScope {
     FocusedPosition { turn: u32 },
 }
 
+mod profile;
+pub use profile::{StandardProfile, set_standard_profile, standard_profile};
+
 const POLICY: u32 = 1;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -50,6 +53,8 @@ pub struct Provenance {
     pub network_sha256: String,
     pub config: String,
     pub config_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub analytical_sha256: Option<String>,
     pub score_perspective: String,
     pub created_at: u64,
     /// Game identity and source context are descriptive and do not affect the
@@ -88,7 +93,7 @@ impl Provenance {
         true
     }
 
-    /// What makes two runs comparable: (engine, network, configuration).
+    /// Execution identity (engine, network, configuration).
     /// For local engines these are the three file hashes, as always. For a
     /// remote engine they are the KataGo version and the network and analysis
     /// configuration hashes it reports, or, if it reports none, its version
@@ -229,7 +234,7 @@ pub fn identify_run(request: AnalysisRequest, title: String, config: &KataGoConf
     stop: &AtomicBool, focus_turn: Option<u32>, waiting: Waiting) -> Result<(GameAnalysis, Option<StartedEngine>)> {
     if request.max_visits == 0 || !request.komi.is_finite() { bail!("Invalid analysis settings"); }
     if focus_turn.is_some_and(|turn| turn as usize > request.moves.len()) { bail!("Invalid analysis position"); }
-    let (provenance, engine) = match &config.engine {
+    let (mut provenance, engine) = match &config.engine {
         KataGoEngine::Local { model, config: analysis_config } => (Provenance {
             policy: POLICY, bermuda_version: env!("CARGO_PKG_VERSION").into(),
             executable: config.executable.display().to_string(), engine_sha256: file_digest(&config.executable, stop)?,
@@ -256,6 +261,9 @@ pub fn identify_run(request: AnalysisRequest, title: String, config: &KataGoConf
             }, Some(engine))
         }
     };
+    if let KataGoEngine::Local { config, .. } = &config.engine {
+        provenance.analytical_sha256 = profile::analytical_config(config, &provenance.config_sha256);
+    }
     let mut run = prepare_with_provenance(request, title, provenance)?;
     if let Some(turn) = focus_turn {
         // Keep focused runs distinct from whole-game checkpoints, including turn 0.
@@ -332,10 +340,13 @@ pub fn configuration_for_run(provenance: &Provenance, current: Option<&KataGoCon
 
 pub struct AnalysisStore { db: Connection }
 
-/// Catalogue coverage of the latest saved whole-game run, independent of the
+/// Catalogue coverage of the preferred saved whole-game run, independent of the
 /// installed engine. Counts the contiguous, reviewable prefix only.
 #[derive(Debug, Clone, Serialize)]
 pub struct AnalysisCoverage {
+    pub compatible: bool,
+    pub included: bool,
+    pub version_changed: bool,
     pub run_id: String,
     pub completed: usize,
     pub total: usize,
@@ -343,19 +354,15 @@ pub struct AnalysisCoverage {
 
 impl AnalysisStore {
     pub fn coverage(path: &Path, positions: &[crate::katago::AnalysisPosition]) -> Result<Vec<Option<AnalysisCoverage>>> {
+        Self::coverage_with_komi(path, positions, &[])
+    }
+    pub fn coverage_with_komi(path: &Path, positions: &[crate::katago::AnalysisPosition], komis: &[Option<f32>]) -> Result<Vec<Option<AnalysisCoverage>>> {
         if !path.is_file() { return Ok(vec![None; positions.len()]); }
         let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         db.busy_timeout(Duration::from_secs(5))?;
         db.execute_batch("BEGIN")?;
         let store = Self { db };
-        let ids = store.latest_whole_game_ids(positions)?;
-        let mut count = store.db.prepare("SELECT COUNT(*) FROM analysis_positions WHERE run_id=?1")?;
-        ids.into_iter().zip(positions).map(|(id, position)| {
-            id.map(|run_id| {
-                let completed: i64 = count.query_row([&run_id], |row| row.get(0))?;
-                Ok(AnalysisCoverage { run_id, completed: usize::try_from(completed)?, total: position.moves.len() + 1 })
-            }).transpose()
-        }).collect()
+        store.select(positions, komis)
     }
     pub fn open(path: &Path) -> Result<Self> {
         if let Some(parent) = path.parent() { std::fs::create_dir_all(parent)?; }
@@ -409,22 +416,33 @@ impl AnalysisStore {
     /// Copy all selected runs from one SQLite read transaction, without touching
     /// the live checkpoints. Even an active batch cannot mix versions here.
     pub fn freeze_latest(path: &Path, positions: &[crate::katago::AnalysisPosition]) -> Result<Vec<Option<GameAnalysis>>> {
-        if !path.is_file() { return Ok(vec![None; positions.len()]); }
+        Ok(Self::freeze_selected(path, positions, &[], standard_profile())?.0)
+    }
+    pub(crate) fn freeze_selected(path: &Path, positions: &[crate::katago::AnalysisPosition], komis: &[Option<f32>],
+        profile: StandardProfile) -> Result<(Vec<Option<GameAnalysis>>, Vec<bool>)> {
+        if !path.is_file() { return Ok((vec![None; positions.len()], vec![false; positions.len()])); }
         let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         db.busy_timeout(Duration::from_secs(5))?;
         db.execute_batch("BEGIN")?;
         let store = Self { db };
         let copied = (|| {
-            store.latest_whole_game_ids(positions)?.into_iter()
-                .map(|id| id.map(|id| store.load(&id)).transpose()).collect()
+            let coverage = store.select_profile(positions, komis, profile)?;
+            let different = coverage.iter().map(|s| s.as_ref().is_some_and(|c| !c.included)).collect();
+            let runs = coverage.into_iter().map(|s| s.filter(|c| c.included)
+                .map(|c| store.load(&c.run_id)).transpose()).collect::<Result<Vec<_>>>()?;
+            Ok((runs, different))
         })();
         store.db.execute_batch("ROLLBACK")?;
         copied
     }
-    /// Find the newest non-empty report for the exact game history and scope.
+    /// Find the preferred whole game or newest focused report for the exact game history and scope.
     /// Reading saved evidence must not require installed engine files.
     pub fn latest_for_position(&self, position: &crate::katago::AnalysisPosition,
         focus_turn: Option<u32>) -> Result<Option<GameAnalysis>> {
+        if focus_turn.is_none() {
+            return self.latest_whole_game_ids(std::slice::from_ref(position))?.pop().flatten()
+                .map(|id| self.load(&id)).transpose();
+        }
         let mut query = self.db.prepare("SELECT header FROM analysis_runs r
             WHERE EXISTS (SELECT 1 FROM analysis_positions p WHERE p.run_id=r.id)")?;
         let rows = query.query_map([], |r| r.get::<_, String>(0))?;
@@ -446,24 +464,7 @@ impl AnalysisStore {
     }
     /// Scan headers once for a bounded report selection; load position data separately.
     pub fn latest_whole_game_ids(&self, positions: &[crate::katago::AnalysisPosition]) -> Result<Vec<Option<String>>> {
-        let mut latest: Vec<Option<(u64, String)>> = vec![None; positions.len()];
-        let mut query = self.db.prepare("SELECT header FROM analysis_runs r
-            WHERE EXISTS (SELECT 1 FROM analysis_positions p WHERE p.run_id=r.id)")?;
-        let rows = query.query_map([], |r| r.get::<_, String>(0))?;
-        for row in rows {
-            let run: GameAnalysis = serde_json::from_str(&row?)?;
-            if run.focus_turn.is_some() { continue; }
-            for (index, position) in positions.iter().enumerate() {
-                if run.request.board_size == position.board_size
-                    && run.request.initial_player == position.initial_player
-                    && run.request.initial_stones == position.initial_stones
-                    && run.request.moves == position.moves {
-                    let key = (run.provenance.created_at, run.run_id.clone());
-                    if latest[index].as_ref().is_none_or(|old| key > *old) { latest[index] = Some(key); }
-                }
-            }
-        }
-        Ok(latest.into_iter().map(|item| item.map(|(_, id)| id)).collect())
+        Ok(self.select(positions, &[])?.into_iter().map(|s| s.map(|c| c.run_id)).collect())
     }
 
     fn save_candidate(&self, run: &GameAnalysis, refinement: &CandidateRefinement) -> Result<()> {
@@ -793,7 +794,79 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn catalogue_coverage_uses_latest_saved_whole_game_without_an_engine() -> Result<()> {
+    fn reporting_profile_preserves_exact_checkpoints_and_complete_standard_runs() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let (config, mut request) = fixture(temp.path());
+        request.max_visits = 1024;
+        let stop = AtomicBool::new(false);
+        let store = AnalysisStore::open(&temp.path().join("runs.sqlite3"))?;
+        let position = crate::katago::AnalysisPosition {
+            board_size: request.board_size, initial_stones: request.initial_stones.clone(),
+            initial_player: request.initial_player, moves: request.moves.clone(), current_player: Colour::Black,
+        };
+        let prepare_run = |request| -> Result<GameAnalysis> {
+            let mut run = prepare(request, "Game".into(), &config, &stop)?;
+            run.provenance.katago_version = Some("1.16".into());
+            Ok(run)
+        };
+        let config_path = temp.path().join("config");
+        std::fs::write(&config_path, "numAnalysisThreads=1\nrootNoiseEnabled=false")?;
+        let base = store.restore(prepare_run(request.clone())?)?;
+        for t in 0..3 { store.save_position(&store.load(&base.run_id)?, &result(t, 0.0))?; }
+        let profile = StandardProfile { visits: 1024, reference: Some(base.provenance.clone()), ..Default::default() };
+        let choose = |profile, komi| -> Result<AnalysisCoverage> {
+            Ok(store.select_profile(std::slice::from_ref(&position), &[komi], profile)?.remove(0).unwrap())
+        };
+        let mut deep = request.clone();
+        deep.max_visits = 10000;
+        let mut investigation = prepare_run(deep)?;
+        investigation.provenance.created_at += 1;
+        let investigation = store.restore(investigation)?;
+        store.save_position(&investigation, &result(0, 1.0))?;
+        let prefer_partial = StandardProfile { visits: 10000, ..profile.clone() };
+        let chosen = choose(prefer_partial.clone(), None)?;
+        assert_eq!(chosen.run_id, base.run_id);
+        assert!(chosen.included && !chosen.compatible);
+        assert!(!choose(StandardProfile { strict: true, ..prefer_partial }, None)?.included);
+        for t in 1..3 { store.save_position(&store.load(&investigation.run_id)?, &result(t, 1.0))?; }
+        assert_eq!(choose(profile.clone(), None)?.run_id, base.run_id);
+        assert_eq!(store.alternatives(&position)?.len(), 2);
+        assert!(!choose(profile.clone(), Some(7.5))?.included);
+        assert!(!choose(StandardProfile { rules: "aga".into(), ..profile.clone() }, None)?.included);
+        assert_eq!(choose(StandardProfile { visits: 10000, ..profile.clone() }, None)?.run_id, investigation.run_id);
+
+        std::fs::write(&config.executable, "GPU rebuild")?;
+        std::fs::write(&config_path, "numAnalysisThreads=4\nrootNoiseEnabled=false")?;
+        let rebuilt = store.restore(prepare_run(request.clone())?)?;
+        assert_ne!(base.run_id, rebuilt.run_id);
+        assert!(rebuilt.results.is_empty());
+        assert!(base.provenance.reporting_compatible(&rebuilt.provenance));
+        let mut other = rebuilt.provenance.clone();
+        other.katago_version = Some("1.17".into());
+        let changed = choose(StandardProfile { reference: Some(other.clone()), ..profile.clone() }, None)?;
+        assert!(changed.included && !changed.compatible && changed.version_changed);
+        other.katago_version = None;
+        assert!(!base.provenance.reporting_compatible(&other));
+        other = base.provenance.clone();
+        other.network_sha256.clear();
+        assert!(!other.reporting_compatible(&other));
+        other = base.provenance.clone();
+        other.policy += 1;
+        assert!(!base.provenance.reporting_compatible(&other));
+        other = base.provenance.clone();
+        other.score_perspective = "White".into();
+        assert!(!base.provenance.reporting_compatible(&other));
+        std::fs::write(&config_path, "numAnalysisThreads=4\nrootNoiseEnabled=true")?;
+        assert!(!base.provenance.reporting_compatible(&prepare_run(request.clone())?.provenance));
+        std::fs::write(&config_path, "numAnalysisThreads=4\nrootNoiseEnabled=false")?;
+        std::fs::write(temp.path().join("network"), "other model")?;
+        assert!(!base.provenance.reporting_compatible(&prepare_run(request)?.provenance));
+        assert!(store.load(&base.run_id)?.complete());
+        Ok(())
+    }
+
+    #[test]
+    fn catalogue_coverage_prefers_complete_whole_game_without_an_engine() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let path = temp.path().join("analysis.sqlite3");
         let (config, request) = fixture(temp.path());
@@ -829,8 +902,8 @@ pub(crate) mod tests {
         let coverage = AnalysisStore::coverage(&path, &[position.clone(), different, position])?;
         for saved in [&coverage[0], &coverage[2]] {
             let saved = saved.as_ref().unwrap();
-            assert_eq!(saved.run_id, newer.run_id);
-            assert_eq!(saved.completed, 1);
+            assert_eq!(saved.run_id, older.run_id);
+            assert_eq!(saved.completed, older.total());
             assert_eq!(saved.total, newer.total());
         }
         assert!(coverage[1].is_none());
@@ -861,8 +934,8 @@ pub(crate) mod tests {
         std::fs::remove_file(&config.executable)?;
         std::fs::remove_file(temp.path().join("network"))?;
         std::fs::remove_file(temp.path().join("config"))?;
-        assert_eq!(store.latest_for_position(&position, None)?.unwrap().run_id, newer.run_id);
-        assert_eq!(store.latest_whole_game_ids(&[position.clone()])?, vec![Some(newer.run_id.clone())]);
+        assert_eq!(store.latest_for_position(&position, None)?.unwrap().run_id, older.run_id.clone().min(newer.run_id.clone()));
+        assert_eq!(store.latest_whole_game_ids(&[position.clone()])?, vec![Some(older.run_id.clone().min(newer.run_id.clone()))]);
         assert_eq!(store.latest_for_position(&position, Some(1))?.unwrap().run_id, focused.run_id);
         assert!(store.latest_for_position(&position, Some(0))?.is_none());
         position.moves.pop();

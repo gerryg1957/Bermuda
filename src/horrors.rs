@@ -35,6 +35,7 @@ pub fn build(project: &Project, analysis: &Path, options: &Options) -> Result<Va
         return Ok(json!({"needs_names":true,"entries":[]}));
     }
     let (evidence, _, _) = crate::personal_report::saved_evidence(project, analysis, &[], 0)?;
+    let mut different = 0;
     let mut entries = Vec::new();
     let (mut games, mut pending, mut partial, mut undated) = (0, 0, 0, 0);
     for (meta, run) in &evidence {
@@ -46,8 +47,8 @@ pub fn build(project: &Project, analysis: &Path, options: &Options) -> Result<Va
                 || (!options.to.is_empty() && played > options.to.as_str()) { continue; }
         }
         games += 1;
-        let Some(run) = run else { pending += 1; continue; };
-        if !run.complete() { partial += 1; }
+        let Some(run) = run else { if meta["different"] == true { different += 1; } else { pending += 1; } continue; };
+        if !run.complete() { partial += 1; continue; }
         for d in run.decisions() {
             if d["player"] != meta["colour"] { continue; }
             let loss = d["estimated_loss"].as_f64().unwrap_or(0.0);
@@ -84,6 +85,9 @@ pub fn build(project: &Project, analysis: &Path, options: &Options) -> Result<Va
     if options.one_per_game { entries.retain(|e| seen.insert(e["game_id"].as_i64().unwrap())); }
     let available = entries.len();
     entries.truncate(options.limit);
+    let shown: HashSet<_> = entries.iter().filter_map(|e| e["run_id"].as_str()).collect();
+    let settings = crate::personal_report::settings_summary(evidence.iter()
+        .filter_map(|(_, run)| run.as_ref()).filter(|run| shown.contains(run.run_id.as_str())));
     let store = project.game_store()?;
     for entry in &mut entries {
         let states = store.positions(entry["game_id"].as_i64().unwrap())?;
@@ -105,8 +109,8 @@ pub fn build(project: &Project, analysis: &Path, options: &Options) -> Result<Va
         svg = svg.replace("</svg>", &(markers + "</svg>"));
         entry["svg"] = json!(svg);
     }
-    Ok(json!({"entries":entries,"available":available,"games":games,"pending":pending,
-        "partial":partial,"undated":undated,"options":options}))
+    Ok(json!({"settings":settings,"entries":entries,"available":available,"games":games,"pending":pending,
+        "partial":partial,"different":different,"undated":undated,"options":options}))
 }
 
 fn escape(s: &str) -> String {
@@ -173,9 +177,10 @@ mod tests {
         assert_eq!(report["entries"][0]["move"],1); // Excludes opponent's larger loss.
         assert_eq!(report["entries"][0]["black_rank"],"7k");
         assert!(report["entries"][0]["svg"].as_str().unwrap().contains(r#"x="15" y="15""#)); // aa = top left
-        // A newer engine/config run replaces the evidence, not the review key.
+        // A later build with a higher budget cannot displace the preferred budget.
         let old_results = run.results.clone();
         run.run_id = "new".into();
+        run.request.max_visits = 1000;
         run.provenance.created_at = 2;
         run.provenance.engine_sha256 = "new-engine".into();
         run.results.clear();
@@ -185,7 +190,7 @@ mod tests {
             run.results.push(result);
         }
         let updated = build(&project,&path,&options)?;
-        assert_eq!(updated["entries"][0]["run_id"], "new");
+        assert_eq!(updated["entries"][0]["run_id"], report["entries"][0]["run_id"]);
         assert_eq!(updated["entries"][0]["key"], report["entries"][0]["key"]);
         options.one_per_game=false;
         assert_eq!(build(&project,&path,&options)?["entries"].as_array().unwrap().len(),2);
@@ -219,6 +224,8 @@ mod tests {
         after.score_lead = 2.0; // Apparent gain must be retained, not filtered out.
         let mut map_results = run.results.clone();
         map_results[0] = before; map_results[1] = after;
+        run.provenance.engine_sha256 = "old".into();
+        run.request.max_visits = 200;
         run.run_id = "map".into(); run.provenance.created_at = 3;
         run.results.clear(); run = store.restore(run)?;
         for result in map_results {store.save_position(&run,&result)?;run.results.push(result);}

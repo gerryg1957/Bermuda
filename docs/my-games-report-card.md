@@ -13,27 +13,26 @@ uses canonical IDs throughout, so even distinct plays with identical canonical
 histories can count once where [My Games](my-games-names.md) shows separate
 rows. Report metadata still comes from the canonical catalogue selection.
 
-Coverage shows complete, partial and awaiting-analysis counts. The newest
-non-empty whole-game run for each exact history is used: a newer partial run
-takes precedence over an older complete run. Focused position analysis does not
-count as whole-game coverage. Refresh includes new imports and saved results
-without launching KataGo or deleting older analysis.
+Coverage distinguishes awaiting analysis, partially analysed, complete and
+analysed with different settings (including unverified provenance). My Games,
+Report Card, live Trends, Chamber and new snapshots share the
+[standard selection](whole-game-analysis.md#standard-whole-game-analysis).
+Focused results never count. Partial runs remain reviewable and contribute
+coverage only. Refresh reads existing evidence without starting the engine.
 
 Consistency counts the player's assessed moves in four estimated-loss bands:
 less than 1, 1 to below 3, 3 to below 5, and 5 or more points. Estimated gains
 remain in the first band. Loss is the change between consecutive position
-estimates, signed for the mover. Partial games contribute only moves with both
-estimates available. This is not an accuracy grade or strategic diagnosis.
-
-Engine/network/configuration hashes, visit budget, rules, komi, board size, score
-perspective and analysis policy must match within an analysis set. No aggregate
-mixes sets. Engine filenames and network names stay out of this presentation.
+estimates, signed for the mover. The bars count assessed personal moves from
+complete games. Komi may vary by game. Expand **Mixed analysis settings**
+for details. To restrict reports to compatible runs, use **Use saved run
+as standard** in Review, then **Matching settings only** on Report Card.
 
 **Worth revisiting** lists up to 20 highest-loss decisions per set. Click one to
 open its exact saved run just before that move, with candidates and **Why not
 this?** available. Existing study replacement and copy-on-write behaviour applies.
 **Return to report card** refreshes the report. **Analysed games** includes partial
-runs; **Awaiting analysis** opens a game in the existing whole-game review.
+runs; **Without matching analysis** opens a game in the existing whole-game review.
 Analysis starts explicitly there or through **Analyse pending games**.
 
 Generation runs on a worker thread, replays at most 20 games, scans saved headers
@@ -61,21 +60,21 @@ appear after Refresh. Opening the report must not launch KataGo.
 
 ## Batch analysis
 
-**Analyse pending games** queues the unanalysed and partially analysed games in
-this report (at most the latest 20 identified games). **Batch settings** exposes
-visits per position, rules, and fallback komi. Recorded komi takes precedence;
-missing komi uses the visible fallback. Completed games are skipped. Changing
-settings does not trigger automatic reanalysis of completed games. Partial runs
-with matching engine contents and settings resume; other runs remain saved.
+**Batch settings** sets the requested visits, rules and fallback komi.
+**Save as standard** changes the comparison preference without starting a job.
+**Analyse pending games** queues missing and partial games, skipping every
+completed game even in strict reporting mode. To request another budget,
+check **Include completed games with other settings** in Batch settings.
+**Analyse missing at batch settings** then checks the full identified selection
+against the requested engine and settings. Completed matches are skipped.
+A completed 200-visit game remains eligible when requesting 1024. Matching
+partial checkpoints resume only under the same exact execution identity.
+An explicit batch may query the engine version to identify a rebuild.
 
-After choosing **Analysis options…** from a local SGF or OGS import, the import
-selection offers **Analyse all pending games**, covering every identified
-outstanding My Games entry regardless of the live report's recent-game limit.
-**This import only** appears when it selects a different set. Counts include
-pending and partial games; completed games are omitted and duplicate catalogue
-occurrences count once. These choices select the batch only: the existing
-settings and explicit **Start analysis** action remain in effect. A saved paused
-queue keeps its own **Resume batch** action and is not replaced by an import.
+After import, choose all identified games or just this import. Counts describe
+the scope checked before matching. Duplicate catalogue occurrences count once.
+The all-games choice ignores the report's recent-game limit. A saved queue
+keeps its original requests and takes precedence until resumed or cleared.
 
 The game list and requests are snapshotted before analysis into a separate
 SQLite queue under the personal project's cache directory. New imports do not

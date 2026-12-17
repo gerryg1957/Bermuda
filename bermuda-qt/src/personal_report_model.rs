@@ -30,7 +30,7 @@ mod ffi {
         fn refresh(self: Pin<&mut PersonalReportModel>, project_path: &QString);
         #[qinvokable]
         #[cxx_name = "startBatch"]
-        fn start_batch(self: Pin<&mut PersonalReportModel>, project_path: &QString, resume: bool,
+        fn start_batch(self: Pin<&mut PersonalReportModel>, project_path: &QString, resume: bool, include_completed: bool,
             visits: i32, rules: &QString, fallback_komi: &QString,
             executable: &QString, network: &QString, configuration: &QString,
             engine: &QString, remote_name: &QString);
@@ -81,10 +81,9 @@ impl ffi::PersonalReportModel {
                     .join("game-analysis.sqlite3");
                 let selected: Vec<i64> = serde_json::from_str(if selected_text.is_empty() { "[]" } else { &selected_text })?;
                 let mut report = bermuda::personal_report::build_selected_with_limit(&project, &analysis, &selected, limit)?;
-                let selected_pending = bermuda::personal_report::outstanding_ids_in_report(&report);
-                let all_pending = bermuda::personal_report::outstanding_game_ids(&project, &analysis, &[], 0)?;
-                report["selected_pending_ids"] = serde_json::json!(selected_pending);
-                report["all_pending_ids"] = serde_json::json!(all_pending);
+                report["pending_ids"] = serde_json::json!(bermuda::personal_report::outstanding_ids_in_report(&report));
+                report["selected_batch_ids"] = serde_json::json!(bermuda::personal_report::identified_game_ids(&project, &selected, limit)?);
+                report["all_batch_ids"] = serde_json::json!(bermuda::personal_report::identified_game_ids(&project, &[], 0)?);
                 Ok((report, bermuda::personal_batch::summary(&project)?))
             })();
             let _ = thread.queue(move |mut model| {
@@ -132,7 +131,7 @@ impl ffi::PersonalReportModel {
         }
     }
 
-    fn start_batch(mut self: Pin<&mut Self>, project_path: &QString, resume: bool,
+    fn start_batch(mut self: Pin<&mut Self>, project_path: &QString, resume: bool, include_completed: bool,
         visits: i32, rules: &QString, fallback_komi: &QString,
         executable: &QString, network: &QString, configuration: &QString,
         engine: &QString, remote_name: &QString) {
@@ -174,6 +173,11 @@ impl ffi::PersonalReportModel {
                     bermuda::personal_batch::load(&project)?.ok_or_else(|| anyhow::anyhow!("No saved queue"))?
                 } else {
                     let selected: Vec<i64> = serde_json::from_str(if selected_text.is_empty() { "[]" } else { &selected_text })?;
+                    let selected = if include_completed { selected } else {
+                        let pending = bermuda::personal_report::outstanding_game_ids(&project, &analysis, &selected, limit)?;
+                        anyhow::ensure!(!pending.is_empty(), "No pending games in this selection");
+                        pending
+                    };
                     bermuda::personal_batch::create_selected_with_limit(&project, &analysis, config.as_ref().unwrap(),
                         visits as u64, &rules, fallback, &stop, &selected, limit)?
                 };

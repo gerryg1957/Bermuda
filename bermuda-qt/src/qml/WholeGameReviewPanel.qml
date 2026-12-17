@@ -14,6 +14,8 @@ Frame {
     property string engine: ""
     property string remoteName: ""
     property int visitBudget: 200
+    property string standardRules: "japanese"
+    signal useReference(string reference, int visits, string rules)
     property string komi: "6.5"
     property int selectedTurn: 0
     property bool navigating: false
@@ -292,7 +294,7 @@ Frame {
         } else {
             visits.value = visitBudget
             komiInput.text = komi
-            rules.currentIndex = 0
+            rules.currentIndex = positionOnly ? 0 : Math.max(0, rules.find(standardRules))
         }
         settings.visible = !report.total
         graph.requestPaint()
@@ -310,13 +312,33 @@ Frame {
         else { settings.visible = false; analysisStarted() }
         contextRevision++
     }
-    function openSavedAnalysis(automatic) {
+    Dialog {
+        id: savedRuns
+        title: qsTr("Saved whole-game analyses")
+        anchors.centerIn: parent
+        modal: true
+        width: Math.min(520, panel.width - 24)
+        standardButtons: Dialog.Close
+        contentItem: ListView {
+            id: savedChoices
+            implicitHeight: Math.min(contentHeight, panel.height / 2)
+            clip: true
+            delegate: ItemDelegate {
+                required property var modelData
+                width: ListView.view.width
+                text: modelData.label
+                highlighted: modelData.id === panel.report.run_id
+                onClicked: { savedRuns.close(); panel.openSavedAnalysis(false, modelData.id) }
+            }
+        }
+    }
+    function openSavedAnalysis(automatic, runId) {
         clearOwnMove()
         endPreview()
         selectedCandidate = -1
         deeperRequested = false
         startError = ""
-        if (!controller.openLatestSavedAnalysis(positionOnly)) {
+        if (!(runId ? controller.openSavedAnalysisRun(runId) : controller.openLatestSavedAnalysis(positionOnly))) {
             const message = controller.error_message
             // A game with no saved run is normal on first opening.
             startError = automatic === true && message === "No saved analysis for this game and scope" ? "" : message
@@ -381,6 +403,13 @@ Frame {
             Label {
                 Layout.fillWidth: true; wrapMode: Text.Wrap
                 text: panel.report.rules ? qsTr("Saved analysis: %1 · komi %2 · %3 visits").arg(panel.report.rules).arg(panel.report.komi).arg(panel.report.visits) : ""
+            }
+            Label {
+                Layout.fillWidth: true
+                wrapMode: Text.WrapAnywhere
+                text: panel.report.provenance ? qsTr("KataGo %1 · network %2 · config %3 · policy %4")
+                    .arg(panel.report.provenance.katago_version || "?").arg(panel.report.provenance.network_sha256 || panel.report.provenance.network)
+                    .arg(panel.report.provenance.config_sha256 || panel.report.provenance.config).arg(panel.report.provenance.policy) : ""
             }
             Button { text: qsTr("Close"); onClicked: estimatesHelp.close() }
         }
@@ -465,9 +494,25 @@ Frame {
                     }
                     MenuItem {
                         objectName: "openSavedAction"
-                        text: qsTr("Open latest saved")
+                        text: panel.positionOnly ? qsTr("Open latest saved") : qsTr("Open preferred analysis")
                         enabled: panel.canStartAnalysis
                         onTriggered: panel.openSavedAnalysis()
+                    }
+                    MenuItem {
+                        text: qsTr("Choose saved analysis…")
+                        visible: !panel.positionOnly
+                        enabled: panel.canStartAnalysis
+                        onTriggered: {
+                            savedChoices.model = JSON.parse(panel.controller.savedAnalysisChoices())
+                            if (savedChoices.count) savedRuns.open()
+                            else panel.startError = panel.controller.error_message
+                        }
+                    }
+                    MenuItem {
+                        text: qsTr("Use saved run as standard")
+                        visible: !panel.positionOnly && panel.matchesLoaded && !!panel.report.complete
+                        enabled: !panel.analysisBusy && !!panel.report.identified
+                        onTriggered: panel.useReference(JSON.stringify(panel.report.provenance), panel.report.visits, panel.report.rules)
                     }
                     MenuItem {
                         objectName: "reanalyseAction"

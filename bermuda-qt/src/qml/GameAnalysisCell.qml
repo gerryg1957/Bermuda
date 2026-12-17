@@ -38,10 +38,11 @@ RowLayout {
             : cell.state === "partial" ? qsTr("Resume analysis: %1 positions saved").arg(cell.progress)
             : text
         ToolTip.visible: hovered
-        ToolTip.text: cell.errorText || (cell.state === "complete" ? qsTr("Analysis complete. Open saved results.")
-            : cell.state === "partial" ? qsTr("Partial analysis. Resume from saved positions, or use the menu to review them.")
+        ToolTip.text: cell.errorText || (cell.coverage && cell.coverage.different ? (cell.coverage.version_changed ? qsTr("Analysed with different settings · KataGo version changed or unknown") : qsTr("Analysed with different settings or unverified provenance"))
+            : cell.state === "complete" ? qsTr("Analysis complete. Open saved results.")
+            : cell.state === "partial" ? qsTr("Partially analysed. Resume from saved positions, or use the menu to review them.")
             : cell.state === "running" ? qsTr("Analysis is running. Click to view progress.")
-            : cell.state === "none" ? qsTr("Not yet analysed. Choose analysis settings for this game.") : qsTr("Checking for saved analysis…"))
+            : cell.state === "none" ? qsTr("Awaiting analysis. Choose analysis settings for this game.") : qsTr("Checking for saved analysis…"))
         enabled: cell.state === "error" || cell.state === "running"
             || (cell.state !== "loading" && !cell.analysisBusy)
         onClicked: cell.requested(cell.mainAction)

@@ -361,6 +361,14 @@ mod ffi {
             engine: &QString, remote_name: &QString) -> bool;
 
         #[qinvokable]
+        #[cxx_name = "savedAnalysisChoices"]
+        fn saved_analysis_choices(self: Pin<&mut BermudaApp>) -> QString;
+
+        #[qinvokable]
+        #[cxx_name = "setStandardAnalysis"]
+        fn set_standard_analysis(self: Pin<&mut BermudaApp>, visits: i32, rules: &QString, komi: f64, reference: &QString, strict: bool);
+
+        #[qinvokable]
         #[cxx_name = "openLatestSavedAnalysis"]
         fn open_latest_saved_analysis(self: Pin<&mut BermudaApp>, position_only: bool) -> bool;
 
@@ -611,7 +619,7 @@ fn whole_game_report(run: &bermuda::game_analysis::GameAnalysis) -> String {
         "focus_turn": run.focus_turn, "completed": run.results.len(),
         "title": run.title, "total": run.total(), "complete": run.complete(),
         "rules": run.request.rules, "komi": run.request.komi,
-        "visits": run.request.max_visits, "provenance": run.provenance,
+        "visits": run.request.max_visits, "provenance": run.provenance, "identified": run.provenance.reliable(),
         "results": results, "decisions": run.decisions(), "moves": run.request.moves, "board_size": run.request.board_size
     }).to_string()
 }
@@ -3031,6 +3039,34 @@ impl ffi::BermudaApp {
         true
     }
 
+    fn saved_analysis_choices(mut self: Pin<&mut Self>) -> QString {
+        let choices = (|| -> anyhow::Result<_> {
+            let doc = self.rust().loaded_document.as_ref().ok_or_else(|| anyhow::anyhow!("No game loaded"))?;
+            let position = analysis_position_from_states(&doc.positions, doc.positions.len().saturating_sub(1))?;
+            let path = katago_working_directory().map_err(anyhow::Error::msg)?.join("game-analysis.sqlite3");
+            anyhow::ensure!(path.is_file(), "No saved analysis for this game");
+            let store = bermuda::game_analysis::AnalysisStore::open(&path)?;
+            let choices = store.alternatives(&position)?;
+            anyhow::ensure!(!choices.is_empty(), "No saved whole-game analysis");
+            Ok(serde_json::to_string(&choices)?)
+        })();
+        match choices {
+            Ok(json) => QString::from(json),
+            Err(error) => {
+                self.as_mut().set_error_message(QString::from(error.to_string()));
+                QString::from("[]")
+            }
+        }
+    }
+
+    fn set_standard_analysis(self: Pin<&mut Self>, visits: i32, rules: &QString, komi: f64, reference: &QString, strict: bool) {
+        let reference = reference.to_string();
+        bermuda::game_analysis::set_standard_profile(bermuda::game_analysis::StandardProfile {
+            strict, visits: visits as u64, rules: rules.to_string(), fallback_komi: komi,
+            reference: (!reference.is_empty()).then(|| serde_json::from_str(&reference).unwrap_or_default()),
+        });
+    }
+
     fn open_saved_analysis_run(mut self: Pin<&mut Self>, run_id: &QString) -> bool {
         let loaded = (|| -> anyhow::Result<_> {
             anyhow::ensure!(!self.rust().whole_game_busy && !self.rust().katago_analysis_in_progress,
@@ -3073,8 +3109,12 @@ impl ffi::BermudaApp {
             let path = katago_working_directory()?.join("game-analysis.sqlite3");
             if !path.is_file() { return Err("No saved analysis for this game and scope".into()); }
             let store = bermuda::game_analysis::AnalysisStore::open(&path).map_err(|e| e.to_string())?;
-            let run = store.latest_for_position(&position, focus).map_err(|e| e.to_string())?
-                .ok_or("No saved analysis for this game and scope")?;
+            let run = if focus.is_some() {
+                store.latest_for_position(&position, focus).map_err(|e| e.to_string())?
+            } else {
+                store.select(std::slice::from_ref(&position), &[doc.komi]).map_err(|e| e.to_string())?
+                    .pop().flatten().map(|c| store.load(&c.run_id)).transpose().map_err(|e| e.to_string())?
+            }.ok_or("No saved analysis for this game and scope")?;
             Ok((run, position))
         })();
         match loaded {
