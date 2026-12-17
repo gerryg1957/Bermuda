@@ -15,6 +15,7 @@ use std::{
 };
 
 const API: &str = "https://online-go.com/api/v1/";
+const GAME_URL: &str = "https://online-go.com/game/";
 const SOURCE: &str = "OGS";
 const MAX_BYTES: u64 = 8 * 1024 * 1024;
 
@@ -42,6 +43,18 @@ pub struct Summary {
     pub errors: Vec<String>,
 }
 
+fn occurrence(db: &Connection, locator: &str) -> Result<Option<(i64, Vec<u8>)>> {
+    Ok(db
+        .query_row(
+            "SELECT g.id, g.canonical_hash FROM games g
+         JOIN game_sources s ON s.game_id=g.id JOIN sources src ON src.id=s.source_id
+         WHERE src.name=?1 AND src.version='1' AND s.original_path=?2",
+            params![SOURCE, locator],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?)
+}
+
 fn state(project: &Project) -> Result<Connection> {
     let db = crate::database::open(&project.database_root())?;
     db.busy_timeout(Duration::from_secs(5))?;
@@ -58,25 +71,60 @@ fn state(project: &Project) -> Result<Connection> {
     Ok(db)
 }
 
-/// The live import receipt cascades with its game so deliberate refetch works.
-/// Keep the original download independently, including any different revisions.
-pub(crate) fn preserve_downloads(tx: &rusqlite::Transaction<'_>, game_id: i64) -> Result<()> {
-    if !tx.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='ogs_imported_games'")?.exists([])?
-        || !tx.prepare("SELECT 1 FROM ogs_imported_games WHERE game_id=?1")?.exists([game_id])? {
+/// A locator is shared by all accounts that fetched this OGS game.
+pub(crate) fn removal_locator(
+    tx: &rusqlite::Transaction<'_>,
+    id: i64,
+    paired: Option<i64>,
+) -> Result<Option<String>> {
+    Ok(tx
+        .query_row(
+            "SELECT s.original_path FROM game_sources s JOIN sources src ON src.id=s.source_id
+         WHERE s.id IN (?1,?2) AND src.name=?3 AND src.version='1'",
+            params![id, paired, SOURCE],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+/// Archive before retiring receipts. Only last-source removal covers the whole game.
+pub(crate) fn retire_downloads(
+    tx: &rusqlite::Transaction<'_>,
+    game_id: i64,
+    locator: Option<&str>,
+) -> Result<()> {
+    let filter = "game_id=?1 AND (?2 IS NULL OR ?3 || remote_id = ?2)";
+    let args = params![game_id, locator, GAME_URL];
+    if !tx
+        .prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='ogs_imported_games'")?
+        .exists([])?
+        || !tx
+            .prepare(&format!("SELECT 1 FROM ogs_imported_games WHERE {filter}"))?
+            .exists(args)?
+    {
         return Ok(());
     }
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS retained_ogs_downloads (
          account_id INTEGER NOT NULL, remote_id INTEGER NOT NULL,
          ended TEXT NOT NULL, sgf BLOB NOT NULL,
-         PRIMARY KEY(account_id,remote_id,ended,sgf)) WITHOUT ROWID;"
+         PRIMARY KEY(account_id,remote_id,ended,sgf)) WITHOUT ROWID;",
     )?;
     tx.execute(
-        "INSERT INTO retained_ogs_downloads(account_id,remote_id,ended,sgf)
-         SELECT account_id,remote_id,ended,sgf FROM ogs_imported_games WHERE game_id=?1
-         ON CONFLICT(account_id,remote_id,ended,sgf) DO NOTHING",
-        [game_id],
+        &format!(
+            "INSERT INTO retained_ogs_downloads(account_id,remote_id,ended,sgf)
+         SELECT account_id,remote_id,ended,sgf FROM ogs_imported_games WHERE {filter}
+         ON CONFLICT(account_id,remote_id,ended,sgf) DO NOTHING"
+        ),
+        args,
     )?;
+    // Whole-game removal already cascades to its receipts.
+    if locator.is_some() {
+        tx.execute(
+            &format!("DELETE FROM ogs_imported_games WHERE {filter}"),
+            args,
+        )?;
+    }
     Ok(())
 }
 
@@ -369,7 +417,7 @@ pub fn fetch(
         account.id > 0 && !account.username.is_empty(),
         "Find your OGS account first"
     );
-    let db = state(project)?;
+    let mut db = state(project)?;
     save_settings(&db, account, since)?;
     let mut summary = Summary::default();
     let mut seen = HashSet::new();
@@ -418,15 +466,15 @@ pub fn fetch(
                 summary.skipped += 1;
                 continue;
             }
-            let known: Option<i64> = db
+            let locator = format!("{GAME_URL}{}", game.id);
+            let receipt: Option<i64> = db
                 .query_row(
-                    "SELECT h.game_id FROM ogs_imported_games h
-                JOIN games g ON g.id=h.game_id WHERE account_id=?1 AND remote_id=?2",
+                    "SELECT game_id FROM ogs_imported_games WHERE account_id=?1 AND remote_id=?2",
                     params![account.id, game.id],
                     |r| r.get(0),
                 )
                 .optional()?;
-            if known.is_some() {
+            if receipt.is_some() && occurrence(&db, &locator)?.map(|(id, _)| id) == receipt {
                 summary.existing += 1;
                 continue;
             }
@@ -441,21 +489,12 @@ pub fn fetch(
                 ensure!(collection.trees.len() == 1, "Expected a single game SGF");
                 let record = crate::extract_main_variation(&collection)?;
                 ensure!(!record.moves.is_empty(), "This SGF has no moves");
-                let locator = format!("https://online-go.com/game/{}", game.id);
                 // If a previously fetched record changes, do not silently attach
                 // its new metadata or history to an old canonical game.
-                let old_hash: Option<Vec<u8>> = db
-                    .query_row(
-                        "SELECT g.canonical_hash FROM games g
-                    JOIN game_sources s ON s.game_id=g.id JOIN sources src ON src.id=s.source_id
-                    WHERE src.name=?1 AND src.version='1' AND s.original_path=?2",
-                        params![SOURCE, locator],
-                        |r| r.get(0),
-                    )
-                    .optional()?;
-                if let Some(old) = old_hash {
+                let hash = crate::canonical_hash(&record)?;
+                if let Some((_, old)) = occurrence(&db, &locator)? {
                     ensure!(
-                        old == crate::canonical_hash(&record)?.as_slice(),
+                        old == hash,
                         "The OGS record has changed; the saved game was kept"
                     );
                 }
@@ -464,6 +503,16 @@ pub fn fetch(
                 } else {
                     PlayerSide::White
                 };
+                // Older partial removals left receipts behind. Retire only on a
+                // requested retry, before ingestion can make one look live again
+                // if indexing or receipt publication is interrupted.
+                if let Some(id) = receipt {
+                    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+                    if occurrence(&tx, &locator)?.map(|(game, _)| game) != Some(id) {
+                        retire_downloads(&tx, id, Some(&locator))?;
+                    }
+                    tx.commit()?;
+                }
                 let outcome = project.importer()?.import_record_with_identity(
                     SOURCE,
                     "1",
@@ -494,8 +543,14 @@ pub fn fetch(
                     .context("Game saved but search indexing failed; Get games again to retry")?;
                 // Mark success only after both ingestion and indexing; retain the
                 // source SGF within the personal project, not in Downloads.
-                db.execute("INSERT INTO ogs_imported_games(account_id,remote_id,game_id,ended,sgf) VALUES(?1,?2,?3,?4,?5)",
+                let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+                ensure!(
+                    occurrence(&tx, &locator)? == Some((id, hash.to_vec())),
+                    "Game changed during import. Get games again to retry"
+                );
+                tx.execute("INSERT INTO ogs_imported_games(account_id,remote_id,game_id,ended,sgf) VALUES(?1,?2,?3,?4,?5)",
                     params![account.id,game.id,id,ended,bytes])?;
+                tx.commit()?;
                 Ok(())
             })();
             if let Err(error) = result {
@@ -612,6 +667,123 @@ mod tests {
             &AtomicBool::new(false),
             |_| {},
         )
+    }
+
+    #[test]
+    fn partial_removal_retires_only_the_selected_ogs_game_and_rolls_back_on_failure() -> Result<()>
+    {
+        let t = tempfile::tempdir()?;
+        let p = project(&t);
+        let first = run(&p, &mut fake(&[11, 12]))?;
+        assert_eq!((first.added, first.existing), (1, 1));
+        let db = state(&p)?;
+        let id: i64 = db.query_row(
+            "SELECT id FROM game_sources WHERE original_path='https://online-go.com/game/11'",
+            [],
+            |r| r.get(0),
+        )?;
+        let query = crate::game_list::GameListQuery::default();
+        let entries = p.catalogue()?.list_occurrences(&query)?;
+        let entry = entries.iter().find(|e| e.game_source_id == id).unwrap();
+        // Both players can have receipts for the same source occurrence.
+        db.execute(
+            "INSERT INTO ogs_imported_games SELECT 456,remote_id,game_id,ended,sgf
+             FROM ogs_imported_games WHERE remote_id=11",
+            [],
+        )?;
+        let remove = || {
+            p.game_store()?
+                .remove_personal_entry(id, entry.removal_key.clone())
+        };
+        db.execute_batch(
+            "CREATE TRIGGER interrupt BEFORE DELETE ON ogs_imported_games
+             BEGIN SELECT RAISE(ABORT,'interrupted'); END;",
+        )?;
+        assert!(remove().is_err());
+        assert_eq!(p.catalogue()?.list_occurrences(&query)?.len(), 2);
+        let mut repeat = fake(&[11, 12]);
+        assert_eq!(run(&p, &mut repeat)?.existing, 2);
+        assert!(repeat.downloaded.is_empty());
+
+        db.execute_batch("DROP TRIGGER interrupt")?;
+        remove()?;
+        assert!(
+            !db.prepare("SELECT 1 FROM ogs_imported_games WHERE remote_id=11")?
+                .exists([])?
+        );
+        assert_eq!(
+            db.query_row(
+                "SELECT count(*) FROM retained_ogs_downloads WHERE remote_id=11",
+                [],
+                |r| r.get::<_, i64>(0),
+            )?,
+            2
+        );
+        assert_eq!(p.catalogue()?.list_occurrences(&query)?.len(), 1);
+        let archived: Vec<u8> = db.query_row(
+            "SELECT sgf FROM retained_ogs_downloads WHERE remote_id=11",
+            [],
+            |r| r.get(0),
+        )?;
+        assert_eq!(archived, SGF);
+        let mut retry = fake(&[11, 12]);
+        assert_eq!(run(&p, &mut retry)?.game_ids, first.game_ids);
+        assert_eq!(retry.downloaded, [11]);
+        assert_eq!(p.catalogue()?.list_occurrences(&query)?.len(), 2);
+        let mut repeat = fake(&[11, 12]);
+        assert_eq!(run(&p, &mut repeat)?.existing, 2);
+        assert!(repeat.downloaded.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_receipt_survives_cancel_and_cannot_mask_interrupted_reimport() -> Result<()> {
+        let t = tempfile::tempdir()?;
+        let p = project(&t);
+        run(&p, &mut fake(&[11, 12]))?;
+        let db = state(&p)?;
+        // Reproduce the pre-fix partial removal, leaving the receipt in place.
+        db.execute(
+            "DELETE FROM game_sources WHERE original_path=?1",
+            [format!("{GAME_URL}11")],
+        )?;
+        let receipt = || {
+            db.query_row(
+                "SELECT sgf FROM ogs_imported_games WHERE remote_id=11",
+                [],
+                |r| r.get::<_, Vec<u8>>(0),
+            )
+            .optional()
+        };
+        let mut cancelled = fake(&[11]);
+        cancelled.cancel_after = Some(11);
+        assert!(run(&p, &mut cancelled)?.cancelled);
+        assert_eq!(receipt()?.unwrap(), SGF);
+
+        db.execute_batch(
+            "CREATE TRIGGER interrupt BEFORE INSERT ON ogs_imported_games
+             BEGIN SELECT RAISE(ABORT,'interrupted'); END;",
+        )?;
+        assert_eq!(run(&p, &mut fake(&[11]))?.errors.len(), 1);
+        assert!(receipt()?.is_none());
+        db.execute_batch("DROP TRIGGER interrupt")?;
+        let mut retry = fake(&[11]);
+        let revised = [SGF, b"\n"].concat();
+        retry.sgfs.insert(11, revised.clone());
+        assert!(run(&p, &mut retry)?.errors.is_empty());
+        assert_eq!(retry.downloaded, [11]);
+        assert_eq!(receipt()?.unwrap(), revised);
+        let archived: Vec<u8> = db.query_row(
+            "SELECT sgf FROM retained_ogs_downloads WHERE remote_id=11",
+            [],
+            |r| r.get(0),
+        )?;
+        assert_eq!(archived, SGF);
+        assert_eq!(
+            p.catalogue()?.list_occurrences(&Default::default())?.len(),
+            2
+        );
+        Ok(())
     }
 
     #[test]
@@ -732,12 +904,27 @@ mod tests {
         db.execute("UPDATE game_metadata SET played_date=NULL WHERE game_source_id=?1", [local])?;
         let separate = p.catalogue()?.list_occurrences(&query)?;
         assert_eq!(separate.len(), 2);
+        let remote = separate.iter().find(|e| e.game_source_id != local).unwrap();
+        p.game_store()?
+            .remove_personal_entry(remote.game_source_id, remote.removal_key.clone())?;
+        let remaining = p.catalogue()?.list_occurrences(&query)?;
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].game_source_id, local);
+        let mut retry = fake(&[11]);
+        assert!(run(&p, &mut retry)?.errors.is_empty());
+        assert_eq!(retry.downloaded, [11]);
+        assert_eq!(store.load(&saved.run_id)?.results.len(), 1);
+        let separate = p.catalogue()?.list_occurrences(&query)?;
+        assert_eq!(separate.len(), 2);
         let single = separate.iter().find(|e| e.game_source_id == local).unwrap();
         assert!(!single.paired);
         p.game_store()?.remove_personal_entry(local, single.removal_key.clone())?;
         let remaining = p.catalogue()?.list_occurrences(&query)?;
         assert_eq!(remaining.len(), 1);
         assert_ne!(remaining[0].game_source_id, local);
+        let mut repeat = fake(&[11]);
+        assert_eq!(run(&p, &mut repeat)?.existing, 1);
+        assert!(repeat.downloaded.is_empty());
         assert_eq!(std::fs::read(t.path().join("manual.sgf"))?, SGF);
         Ok(())
     }

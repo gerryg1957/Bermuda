@@ -68,6 +68,7 @@ impl GameStore {
                     })
                     .optional()?
                     .with_context(|| format!("game source {id} does not exist"))?;
+                let locator = crate::ogs_import::removal_locator(&tx, id, paired_id)?;
                 ensure!(
                     tx.execute("DELETE FROM game_sources WHERE id IN (?1, ?2)", (id, paired_id))?
                         == 1 + usize::from(paired_id.is_some()),
@@ -77,6 +78,9 @@ impl GameStore {
                     .prepare("SELECT 1 FROM game_sources WHERE game_id=?1")?
                     .exists([game_id])?
                 {
+                    if let Some(locator) = locator {
+                        crate::ogs_import::retire_downloads(&tx, game_id, Some(&locator))?;
+                    }
                     tx.commit()?;
                     return Ok(());
                 }
@@ -101,7 +105,7 @@ impl GameStore {
                 .context("Checking paused queue before removal")?,
             None => false,
         };
-        crate::ogs_import::preserve_downloads(&tx, game_id)?;
+        crate::ogs_import::retire_downloads(&tx, game_id, None)?;
         tx.execute_batch(
             "CREATE TABLE IF NOT EXISTS pending_game_removals (
             hash BLOB PRIMARY KEY NOT NULL, queued INTEGER NOT NULL)",

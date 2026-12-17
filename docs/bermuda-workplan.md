@@ -20,7 +20,8 @@ An open finding is not an approved change or evidence of actual data loss.
 | Check managed move-file paths | P0-04 | Open |
 | Review atomic import publication | P0-05 | Accepted |
 | Check thresholds, candidate choices, run selection and interpretation | P1-01 to P1-06, P1-13 to P1-14 | Open |
-| Review imports, catalogue identity, startup recovery, export privacy and remote matching | P1-07 to P1-12, P1-15 to P1-16 | Open |
+| Review imports, catalogue identity, startup recovery, export privacy and remote matching | P1-07, P1-09 to P1-12, P1-15 to P1-16 | Open |
+| Retire OGS receipts on occurrence removal | P1-08 | Verified |
 | Decide what each report contributes and what to retain | Parts 4–5, 15 | Open |
 | Review pattern search, joseki, studies, engine workflows and usability | Parts 7–9 | Open |
 | Review test gaps, maintenance and obsolete experiments | Parts 12–15 | Open |
@@ -30,6 +31,27 @@ Keep BQI research separate. No replacement calculation or retrospective
 rescoring has been approved. The existing packaging hold remains in force.
 
 ## Latest workflow update
+
+17 December 2026 — P1-08 implemented for review. P0-03 already archived
+downloads when the last source disappeared, including confirmed pairs.
+Partial removal left the receipt active because fetch checked only the
+canonical game. Partial removal now archives and retires receipts for the
+removed OGS URL across accounts in the same transaction. Other URLs sharing
+the moves remain active. Grouping, managed files, publication and pending
+removal recovery are unchanged.
+
+Fetch skips a receipt only when its OGS occurrence still belongs to that
+game. No migration or startup cleanup runs. On a requested fetch, after
+parsing the replacement and checking its history, archive a stale receipt
+before restoring the occurrence so an interrupted retry cannot hide missing
+indexing. Recheck the occurrence and canonical hash under the writer lock
+before recording success after indexing.
+
+Verification used disposable projects and mocked OGS responses. All 32
+focused tests passed, including partial and paired removal, multiple
+accounts, repeat fetch, retained analysis and SGFs, cancellation, forced
+transaction failures, retry and removal recovery. The Qt release build and
+git diff --check passed. No live OGS or personal data checks were run.
 
 17 December 2026 — My Games cross-source copies implemented for review.
 The [repeated-import follow-up](#repeated-imports-in-my-games) records the
@@ -118,8 +140,8 @@ Removal never opens the analysis store. Original SGF files, studies and
 historical reports stay in place. The last source used to cascade-delete
 downloaded OGS SGFs. The removal transaction now retains the original bytes
 and remote identifiers in `retained_ogs_downloads` while allowing refetch.
-There is no new archive UI. P1-08 remains open for OGS receipts when another
-source survives.
+There is no new archive UI. See the P1-08 update above for receipts when
+another source survives.
 
 Removing one of several occurrences retains the game, indexes, move file and
 queue. For the last occurrence, check the managed file and paused manifest
@@ -919,7 +941,7 @@ for the compatibility rule and removal behaviour.
 
 The catalogue projection leaves provenance intact. Confirmed removal rechecks
 the displayed source set and removes both members atomically, using existing
-last-source recovery and OGS retention. P1-08 remains open for individual OGS
+last-source recovery and OGS retention. See P1-08 above for individual OGS
 removal while another source survives. Report Card already counts canonical
 games once. Changing its unit for distinct plays sharing a history would
 affect selections and saved reports and needs separate review.
