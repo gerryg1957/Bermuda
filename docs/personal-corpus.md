@@ -118,9 +118,18 @@ The same canonical game may have more than one source occurrence. Source
 metadata and provenance remain attached to those occurrences rather than being
 folded into canonical game identity.
 
-For an imported SGF, provenance naturally includes the source file path. For a
-game created inside Bermuda, provenance should identify it as a Bermuda-played
-game without inventing a fictitious SGF source file.
+My Games file imports and games added from an open study use the canonical
+history hash as the manual source locator. Editing moves in the same file
+therefore gives a different locator. Correcting recorded metadata with the
+same history can produce a [source conflict](database-design.md#reimporting-an-occurrence).
+Study lookup still recognises a canonical game from another source when
+there is no matching manual occurrence.
+
+Games played in Bermuda use a generated identifier. OGS uses the game URL.
+A valid receipt still skips downloading the SGF, so changes on the server
+are only detectable when Bermuda fetches the game again. A conflicting
+download earns no success receipt. Personal batch summaries list failures
+per file or OGS game and keep successful imports.
 
 ## Identity
 

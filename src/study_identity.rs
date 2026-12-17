@@ -16,6 +16,11 @@ pub struct StudyIdentity {
 fn existing_id(project: &Project, record: &GameRecord) -> Result<Option<i64>> {
     let db = crate::database::open(&project.database_root())?;
     let hash = crate::canonical_hash(record)?;
+    if let Some((id, _)) = crate::importer::check_existing_source(
+        &db, "Imported personal games", "1", &crate::canonical::hash_hex(&hash), &hash, record,
+    )? {
+        return Ok(Some(id));
+    }
     Ok(db.query_row("SELECT id FROM games WHERE canonical_hash=?1", [hash.as_slice()],
         |r| r.get(0)).optional()?)
 }

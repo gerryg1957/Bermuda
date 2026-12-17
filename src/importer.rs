@@ -131,14 +131,27 @@ impl Importer {
 
         let source_id = find_or_create_source(&transaction, source_name, source_version)?;
 
-        if let Some(game_id) = find_existing_source_path(&transaction, source_id, source_locator)? {
-            // Re-adding an existing SGF can recover ranks omitted by older releases.
-            // Do not attach metadata from a changed file to a different game.
-            if find_game_by_hash(&transaction, &canonical_hash)? == Some(game_id) {
-                transaction.execute("UPDATE game_metadata SET
-                    black_rank = COALESCE(black_rank, ?1), white_rank = COALESCE(white_rank, ?2)
-                    WHERE game_source_id IN (SELECT id FROM game_sources WHERE source_id=?3 AND original_path=?4)",
-                    params![record.metadata.black_rank, record.metadata.white_rank, source_id, source_locator])?;
+        if let Some((game_id, occurrence)) = check_existing_source(
+            &transaction,
+            source_name,
+            source_version,
+            source_locator,
+            &canonical_hash,
+            record,
+        )? {
+            if record.metadata.black_rank.is_some() || record.metadata.white_rank.is_some() {
+                transaction.execute(
+                    "UPDATE game_metadata SET
+                        black_rank = COALESCE(black_rank, ?1), white_rank = COALESCE(white_rank, ?2)
+                     WHERE game_source_id=?3 AND
+                        ((black_rank IS NULL AND ?1 IS NOT NULL) OR
+                         (white_rank IS NULL AND ?2 IS NOT NULL))",
+                    params![
+                        record.metadata.black_rank,
+                        record.metadata.white_rank,
+                        occurrence
+                    ],
+                )?;
             }
             transaction
                 .commit()
@@ -232,23 +245,79 @@ fn find_or_create_source(transaction: &Transaction<'_>, name: &str, version: &st
         .context("reading source record")
 }
 
-fn find_existing_source_path(
-    transaction: &Transaction<'_>,
-    source_id: i64,
-    original_path: &str,
-) -> Result<Option<i64>> {
-    transaction
+/// Also used by the study shortcut, which can recognise a game before import.
+pub(crate) fn check_existing_source(
+    db: &Connection,
+    name: &str,
+    version: &str,
+    locator: &str,
+    hash: &[u8; 32],
+    record: &GameRecord,
+) -> Result<Option<(i64, i64)>> {
+    let existing = db
         .query_row(
-            r#"
-            SELECT game_id
-            FROM game_sources
-            WHERE source_id = ?1 AND original_path = ?2
-            "#,
-            params![source_id, original_path],
-            |row| row.get(0),
+            "SELECT gs.game_id, gs.id, g.canonical_hash = ?4
+             FROM sources s JOIN game_sources gs ON gs.source_id=s.id
+             JOIN games g ON g.id=gs.game_id
+             WHERE s.name=?1 AND s.version=?2 AND gs.original_path=?3",
+            params![name, version, locator, hash.as_slice()],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, bool>(2)?,
+                ))
+            },
         )
         .optional()
-        .context("checking whether source path was already imported")
+        .context("checking imported source")?;
+    let Some((game_id, occurrence, same_history)) = existing else {
+        return Ok(None);
+    };
+    if !same_history {
+        bail!(
+            "Source conflict in {name} ({version}): move history or initial position changed. Saved game {game_id} was kept."
+        );
+    }
+    if !metadata_matches(db, occurrence, record)? {
+        bail!(
+            "Source conflict in {name} ({version}): same moves but different metadata. Saved game {game_id} and its metadata were kept."
+        );
+    }
+    Ok(Some((game_id, occurrence)))
+}
+
+/// Compare only source fields, using the same date representation as insertion.
+/// Older databases may lack ranks. Allow filling gaps only on an otherwise exact match.
+pub(crate) fn metadata_matches(
+    db: &Connection,
+    occurrence: i64,
+    record: &GameRecord,
+) -> Result<bool> {
+    let m = &record.metadata;
+    Ok(db
+        .query_row(
+            "SELECT black_player IS ?2 AND white_player IS ?3 AND played_date IS ?4
+                AND event IS ?5 AND result IS ?6 AND komi IS ?7 AND handicap IS ?8
+                AND (black_rank IS NULL OR black_rank IS ?9)
+                AND (white_rank IS NULL OR white_rank IS ?10)
+             FROM game_metadata WHERE game_source_id=?1",
+            params![
+                occurrence,
+                m.black_player,
+                m.white_player,
+                m.date.as_deref().map(normalise_played_date),
+                m.event,
+                m.result,
+                m.komi,
+                m.handicap,
+                m.black_rank,
+                m.white_rank
+            ],
+            |row| row.get(0),
+        )
+        .optional()?
+        .unwrap_or(false))
 }
 
 fn find_game_by_hash(

@@ -122,6 +122,27 @@ The database records:
 
 Multiple sources may refer to the same canonical game.
 
+## Reimporting an occurrence
+
+The source name, version and locator identify one occurrence. Professional
+file and directory imports use the canonical file path when available.
+Before returning `AlreadyImported`, the importer checks the existing
+occurrence under the catalogue writer lock.
+
+- A different canonical hash means a different starting position or move
+  history for a supported board. This takes precedence over metadata changes.
+- With the same history, compare the recorded players, ranks, normalised
+  date, event, result, komi and handicap. Ignore derived player identities
+  and sort keys. Missing ranks can still be filled from an otherwise
+  matching record, including during catalogue recovery.
+- Either conflict leaves the saved occurrence intact and stops that item
+  before move-file publication. Directory imports continue and include
+  the affected paths and reasons in `import-errors.txt`.
+
+This compares the extracted game. SGF layout, comments, side variations
+and other unrecorded properties do not participate. A different locator
+with the same history can still add its own source metadata.
+
 ---
 
 # Position Index

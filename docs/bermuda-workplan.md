@@ -20,7 +20,8 @@ An open finding is not an approved change or evidence of actual data loss.
 | Check managed move-file paths | P0-04 | Open |
 | Review atomic import publication | P0-05 | Accepted |
 | Check thresholds, candidate choices, run selection and interpretation | P1-01 to P1-06, P1-13 to P1-14 | Open |
-| Review imports, catalogue identity, startup recovery, export privacy and remote matching | P1-07, P1-09 to P1-12, P1-15 to P1-16 | Open |
+| Detect changed content at an existing source locator | P1-07 | Open |
+| Review imports, catalogue identity, startup recovery, export privacy and remote matching | P1-09 to P1-12, P1-15 to P1-16 | Open |
 | Retire OGS receipts on occurrence removal | P1-08 | Verified |
 | Decide what each report contributes and what to retain | Parts 4–5, 15 | Open |
 | Review pattern search, joseki, studies, engine workflows and usability | Parts 7–9 | Open |
@@ -31,6 +32,26 @@ Keep BQI research separate. No replacement calculation or retrospective
 rescoring has been approved. The existing packaging hold remains in force.
 
 ## Latest workflow update
+
+17 December 2026 — P1-07 implemented for review. Professional files and
+directories and direct records such as played games could reuse a locator
+with different moves. The importer now rejects a changed canonical history
+or conflicting source metadata before publication. Matching reimports
+still allow missing rank recovery. Catalogue recovery checks the same
+metadata. Batch imports continue and report conflicts through existing
+error summaries and logs.
+
+Manual personal files and studies use history hashes, so changed moves get
+a new locator. The study shortcut now checks matching manual metadata.
+OGS already checked downloaded histories and still skips valid receipts.
+No schema change, replacement or merge workflow. See [database design](database-design.md#reimporting-an-occurrence)
+and [personal corpus](personal-corpus.md) for scope.
+
+Verification used disposable data and mocked OGS responses. All 74 focused
+tests passed, including mixed batches, formatting, metadata corrections,
+history conflicts, grouping, receipts, removal recovery and publication.
+The Qt release build and git diff --check passed. No live OGS or personal
+data checks were run.
 
 17 December 2026 — P1-08 implemented for review. P0-03 already archived
 downloads when the last source disappeared, including confirmed pairs.

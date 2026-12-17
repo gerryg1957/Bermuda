@@ -5325,7 +5325,8 @@ menuBar: MenuBar {
                                         }
 
                                         Button {
-                                            visible: root.canAddOpenedGame && !root.openedIdentity.existing && !root.openedIdentity.side
+                                            visible: root.canAddOpenedGame && !root.openedIdentity.error
+                                                && !root.openedIdentity.existing && !root.openedIdentity.side
                                             text: qsTr("This is my game…")
                                             onClicked: identifyStudyPlayer.open()
                                         }

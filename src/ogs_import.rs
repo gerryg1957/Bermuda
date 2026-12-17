@@ -495,7 +495,7 @@ pub fn fetch(
                 if let Some((_, old)) = occurrence(&db, &locator)? {
                     ensure!(
                         old == hash,
-                        "The OGS record has changed; the saved game was kept"
+                        "OGS source conflict: move history or initial position changed. The saved game was kept."
                     );
                 }
                 let side = if own_black {
@@ -667,6 +667,34 @@ mod tests {
             &AtomicBool::new(false),
             |_| {},
         )
+    }
+
+    #[test]
+    fn conflicting_downloads_do_not_create_success_receipts() -> Result<()> {
+        let t = tempfile::tempdir()?;
+        let p = project(&t);
+        let record = crate::extract_main_variation(&crate::parse_collection(SGF)?)?;
+        // Simulate interrupted imports before receipt publication.
+        for id in [11, 12] {
+            p.importer()?
+                .import_record(SOURCE, "1", &format!("{GAME_URL}{id}"), &record)?;
+        }
+        let mut changed = fake(&[11, 12, 13]);
+        let original = std::str::from_utf8(SGF)?;
+        changed
+            .sgfs
+            .insert(11, original.replace("W[pp]", "W[qq]").into_bytes());
+        changed
+            .sgfs
+            .insert(12, original.replace("W+2.5", "B+R").into_bytes());
+        let summary = run(&p, &mut changed)?;
+        assert_eq!((summary.existing, summary.errors.len()), (1, 2));
+        assert!(summary.errors[0].contains("move history"));
+        assert!(summary.errors[1].contains("different metadata"));
+        let mut retry = fake(&[11, 12, 13]);
+        assert!(run(&p, &mut retry)?.errors.is_empty());
+        assert_eq!(retry.downloaded, [11, 12]);
+        Ok(())
     }
 
     #[test]

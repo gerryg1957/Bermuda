@@ -57,6 +57,7 @@ impl GameCatalogue {
             let Ok(record) = crate::extract_main_variation(&collection) else { continue };
             if crate::canonical_hash(&record)?.as_slice() != hash.as_slice() { continue; }
             if record.metadata.black_rank.is_none() && record.metadata.white_rank.is_none() { continue; }
+            if !crate::importer::metadata_matches(&self.connection, id, &record)? { continue; }
             self.connection.execute("UPDATE game_metadata SET black_rank=COALESCE(black_rank,?1),
                 white_rank=COALESCE(white_rank,?2) WHERE game_source_id=?3",
                 rusqlite::params![record.metadata.black_rank, record.metadata.white_rank, id])?;
