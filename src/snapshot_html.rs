@@ -125,7 +125,7 @@ body{font:16px/1.5 system-ui,sans-serif;color:#202e35;max-width:1050px;margin:32
             out.push_str("<p>No assessed personal decisions were available when this snapshot was saved.</p>");
         }
         for (i, g) in groups.iter().enumerate() {
-            write!(out,"<h3>Analysis set {} · {} games</h3><p>{} visits per position · {} rules · komi {}<br>{} of your moves assessed</p><table><thead><tr><th>Estimated points lost</th><th>Moves</th><th>Share of assessed moves</th></tr></thead><tbody>",i+1,g["games"],g["visits"],text(&g["rules"]),display_value(&g["komi"]),g["decisions"]).unwrap();
+            write!(out,"<h3>Analysis set {} · {} games</h3><p>Visit budget: {} · {} rules · komi {}<br>{} of your moves assessed</p><table><thead><tr><th>Estimated points lost</th><th>Moves</th><th>Share of assessed moves</th></tr></thead><tbody>",i+1,g["games"],budget(&g["visits"]),text(&g["rules"]),display_value(&g["komi"]),g["decisions"]).unwrap();
             for (b, label) in ["Below 1 (including estimated gains)", "1–3", "3–5", "5+"]
                 .iter()
                 .enumerate()
@@ -191,7 +191,7 @@ body{font:16px/1.5 system-ui,sans-serif;color:#202e35;max-width:1050px;margin:32
         };
         write!(
             out,
-            "<p>{} · {}/{} positions · {} visits · {} rules · komi {}</p>",
+            "<p>{} · {}/{} positions · Visit budget: {} · {} rules · komi {}</p>",
             if run.complete() {
                 "Complete"
             } else {
@@ -380,10 +380,10 @@ fn visual_summary(s: &Snapshot) -> Result<String> {
         out.push_str("</h2>");
         write!(
             out,
-            "<p>{} assessed moves · {} games · {} visits · {} rules · komi {}</p>",
+            "<p>{} assessed moves · {} games · Visit budget: {} · {} rules · komi {}</p>",
             g["decisions"],
             g["games"],
-            g["visits"],
+            budget(&g["visits"]),
             text(&g["rules"]),
             display_value(&g["komi"])
         )
@@ -573,6 +573,10 @@ mod tests {
     }
 }
 
+fn budget(value: &serde_json::Value) -> String {
+    value.as_u64().map(|n| n.to_string()).unwrap_or_else(|| "unavailable".into())
+}
+
 fn display_value(value: &serde_json::Value) -> String {
     value.as_str().map(escape).unwrap_or_else(|| value.to_string())
 }
@@ -609,8 +613,8 @@ pub(crate) fn pdf_data(s: &Snapshot) -> Result<serde_json::Value> {
         }
         groups.push(json!({
             "heading":format!("Estimated cost of my moves · analysis {}", index+1),
-            "description":format!("{} assessed moves · {} games · {} visits · {} rules · komi {}",
-                group["decisions"], group["games"], group["visits"],
+            "description":format!("{} assessed moves · {} games · Visit budget: {} · {} rules · komi {}",
+                group["decisions"], group["games"], budget(&group["visits"]),
                 group["rules"].as_str().unwrap_or(""), group["komi"].as_str().map(str::to_owned).unwrap_or_else(||group["komi"].to_string())),
             "moves":group["decisions"], "buckets":group["buckets"], "cards":cards,
             "by_win":group["win_examples"].as_array().is_some_and(|a|!a.is_empty())

@@ -17,7 +17,7 @@ ColumnLayout {
         visible: details.checked
         Layout.fillWidth: true
         wrapMode: Text.Wrap
-        text: note.settings ? qsTr("Visits: %1 · Engine builds: %2 · Networks: %3 · Configurations: %4. Differences can affect estimates.")
+        text: note.settings ? qsTr("Visit budgets: %1 · Engine builds: %2 · Networks: %3 · Configurations: %4. Differences can affect estimates.")
             .arg(note.settings.visits.join(", ")).arg(note.settings.engines)
             .arg(note.settings.networks).arg(note.settings.configs) : ""
     }

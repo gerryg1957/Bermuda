@@ -52,7 +52,7 @@ ColumnLayout {
         ComboBox { id: setChoice; objectName: "savedAnalysis"; Layout.fillWidth: true; model: view.sets; textRole: "label" }
     }
     Label {
-        text: view.allAnalysis ? qsTr("Percentages are weighted by assessed moves; saved reports stay unchanged.") : qsTr("Engine, network, configuration, visits, rules and board size must match. Weekly reports combine komi values; older custom reports retain their grouping. Percentages are per assessed personal move, not an average of game percentages. Opponent strength, colour and handicap can also affect the result; this is not a rank estimate.")
+        text: view.allAnalysis ? qsTr("Percentages are weighted by assessed moves; saved reports stay unchanged.") : qsTr("Engine, network, configuration, visit budget, rules and board size must match. Weekly reports combine komi values; older custom reports retain their grouping. Percentages are per assessed personal move, not an average of game percentages. Opponent strength, colour and handicap can also affect the result; this is not a rank estimate.")
         Layout.fillWidth: true; wrapMode: Text.Wrap
     }
     Label {

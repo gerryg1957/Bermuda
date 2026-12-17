@@ -63,13 +63,15 @@ pub fn build(project: &Project, analysis: &Path, options: &Options) -> Result<Va
             for (k,v) in d.as_object().unwrap() { entry[k] = v.clone(); }
             entry["key"] = json!(key);
             entry["run_id"] = json!(run.run_id);
-            entry["visits"] = json!(run.request.max_visits);
             entry["rules"] = json!(run.request.rules);
             entry["komi"] = json!(run.request.komi);
             entry["loss"] = json!(loss);
             entry["played"] = json!(vertex(&run.request.moves[turn-1].vertex));
-            let best = run.results.iter().find(|r| r.turn_number as usize == turn-1)
-                .and_then(|r| r.first_candidate()).map(|c| c.vertex);
+            let before = run.results.iter().find(|r| r.turn_number as usize == turn-1)
+                .expect("decisions require a preceding position");
+            let played = before.candidates.iter().find(|c| c.vertex == run.request.moves[turn-1].vertex);
+            crate::personal_report::move_visits(&mut entry, run.request.max_visits, before, played);
+            let best = before.first_candidate().map(|c| c.vertex);
             entry["best"] = json!(best.as_ref().map(vertex));
             entry["best_vertex"] = json!(best);
             entries.push(entry);
@@ -122,11 +124,13 @@ pub fn html(report: &Value) -> String {
     out += &format!("<p>Period: {} to {} · Ordered by {}</p>",escape(opts["from"].as_str().filter(|s|!s.is_empty()).unwrap_or("first game")),escape(opts["to"].as_str().filter(|s|!s.is_empty()).unwrap_or("latest game")),if opts["by_win"]==true {"win-chance drop"}else{"estimated points lost"});
     out += &format!("<p>Minimum estimated loss: {:.1} points. Fewer positions are shown when fewer qualify.</p>", opts["min_loss"].as_f64().unwrap_or(0.0));
     for e in report["entries"].as_array().into_iter().flatten() {
-        out += &format!("<article><h2>{}</h2><p>{} · move {} · You: {} · ranks: {} / {}</p>{}<p>Played: {} · Recommendation: {}<br>Estimated loss: {:.1} points · Win-chance drop: {:.1} percentage points<br>{} visits · {} rules · komi {}</p></article>",
+        let count = |field: &str| e[field].as_u64().map(|n| n.to_string()).unwrap_or_else(|| "unavailable".into());
+        out += &format!("<article><h2>{}</h2><p>{} · move {} · You: {} · ranks: {} / {}</p>{}<p>Played: {} · Recommendation: {}<br>Estimated loss: {:.1} points · Win-chance drop: {:.1} percentage points<br>Visit budget: {} · Root visits before move: {}<br>Candidate visits: recommendation {} · played move {}<br>{} rules · komi {}</p></article>",
             escape(e["title"].as_str().unwrap_or("")),escape(e["date"].as_str().unwrap_or("Date unknown")),e["move"],escape(e["colour"].as_str().unwrap_or("")),
             escape(e["black_rank"].as_str().unwrap_or("unknown")),escape(e["white_rank"].as_str().unwrap_or("unknown")),
             e["svg"].as_str().unwrap_or(""),escape(e["played"].as_str().unwrap_or("")),escape(e["best"].as_str().unwrap_or("not saved")),
-            e["loss"].as_f64().unwrap_or(0.0),e["win_loss"].as_f64().unwrap_or(0.0),e["visits"],escape(e["rules"].as_str().unwrap_or("")),e["komi"]);
+            e["loss"].as_f64().unwrap_or(0.0),e["win_loss"].as_f64().unwrap_or(0.0),count("visit_budget"),count("root_visits"),
+            count("best_candidate_visits"),count("played_candidate_visits"),escape(e["rules"].as_str().unwrap_or("")),e["komi"]);
     }
     let title = format!("Bermuda - Chamber of Horrors - {} to {}",
         escape(opts["from"].as_str().filter(|s|!s.is_empty()).unwrap_or("first game")),
@@ -186,6 +190,8 @@ mod tests {
         assert_eq!(report["entries"][0]["move"],1); // Excludes opponent's larger loss.
         assert_eq!(report["entries"][0]["black_rank"],"7k");
         assert!(report["entries"][0]["best"].is_null());
+        assert!(html(&report).contains("Candidate visits: recommendation unavailable · played move 1"));
+        assert!(html(&json!({"entries":[{"visits":200}]})).contains("Root visits before move: unavailable"));
         assert_eq!(store.load(&run.run_id)?.results[0].candidates.len(), 1);
         assert!(report["entries"][0]["svg"].as_str().unwrap().contains(r#"x="15" y="15""#)); // aa = top left
         // A later build with a higher budget cannot displace the preferred budget.
@@ -235,13 +241,35 @@ mod tests {
         after.score_lead = 2.0; // Apparent gain must be retained, not filtered out.
         let mut map_results = run.results.clone();
         map_results[0] = before; map_results[1] = after;
+        // The third move has distinct requested, pre-move, post-move and candidate counts.
+        map_results[2].visits = 143;
+        map_results[3].visits = 181;
+        let played = crate::AnalysisCandidate {
+            vertex: run.request.moves[2].vertex, visits: 7, score_lead: 7.0,
+            win_rate: 0.4, principal_variation: vec![],
+        };
+        map_results[2].candidates = vec![crate::AnalysisCandidate {
+            vertex: AnalysisVertex::Point(crate::katago::AnalysisPoint { x: 5, y: 5 }),
+            visits: 89, score_lead: 10.0, ..played.clone()
+        }, played];
         run.provenance.engine_sha256 = "old".into();
         run.request.max_visits = 200;
         run.run_id = "map".into(); run.provenance.created_at = 3;
         run.results.clear(); run = store.restore(run)?;
         for result in map_results {store.save_position(&run,&result)?;run.results.push(result);}
         let map = crate::move_map::build(&project,&path,"", "")?;
-        assert_eq!(map["entries"].as_array().unwrap().len(),1);
+        assert_eq!(map["entries"].as_array().unwrap().len(),2);
+        options.from.clear();
+        let chamber = build(&project, &path, &options)?;
+        for entry in [&map["entries"][1], &chamber["entries"][0]] {
+            assert_eq!(entry["move"], 3);
+            assert_eq!(entry["visit_budget"], 200);
+            assert_eq!(entry["root_visits"], 143);
+            assert_eq!(entry["best_candidate_visits"], 89);
+            assert_eq!(entry["played_candidate_visits"], 7);
+        }
+        assert!(html(&chamber).contains("Visit budget: 200 · Root visits before move: 143"));
+        assert!(html(&chamber).contains("Candidate visits: recommendation 89 · played move 7"));
         assert_eq!(map["entries"][0]["distance"],0.0);
         assert_eq!(map["entries"][0]["loss"],-2.0);
         assert_eq!(map["entries"][0]["run_id"],"map");

@@ -221,7 +221,7 @@ impl AnalysisStore {
 
     pub fn alternatives(&self, position: &AnalysisPosition) -> Result<Vec<serde_json::Value>> {
         Ok(self.headers()?.into_iter().filter(|s| s.matches(position)).map(|s| serde_json::json!({
-            "id":s.run.run_id, "label":format!("{} visits · {} · {} · {}/{} · KataGo {} · {}",
+            "id":s.run.run_id, "label":format!("Visit budget: {} · {} · {} · {}/{} · KataGo {} · {}",
                 s.run.request.max_visits,s.run.request.rules,s.run.request.komi,s.count,s.run.total(),
                 s.run.provenance.katago_version.as_deref().unwrap_or("?"),s.run.run_id.chars().take(8).collect::<String>())
         })).collect())

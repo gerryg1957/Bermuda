@@ -1067,14 +1067,14 @@ fn start_katago_worker(qt_thread: cxx_qt::CxxQtThread<ffi::BermudaApp>) -> KataG
 
 fn format_katago_analysis(analysis: &AnalysisResult, board_size: u8) -> Result<String, String> {
     let Some(candidate) = analysis.first_candidate() else {
-        return Ok(format!("No confirmed suggestion     Black ({:.1} pts, {:.0}% win)     {} visits",
+        return Ok(format!("No confirmed suggestion     Black ({:.1} pts, {:.0}% win)     {} root visits",
             analysis.score_lead, analysis.win_rate * 100.0, analysis.visits));
     };
 
     let candidate_name = analysis_vertex_name(&candidate.vertex, board_size)?;
 
     Ok(format!(
-        "Suggested: {candidate_name}     Black ({:.1} pts, {:.0}% win)     {} visits",
+        "Suggested: {candidate_name}     Black ({:.1} pts, {:.0}% win)     {} root visits",
         candidate.score_lead,
         candidate.win_rate * 100.0,
         analysis.visits,
@@ -2907,17 +2907,21 @@ impl ffi::BermudaApp {
             let source = study_comment_edit_target(&mut document, turn)?.0;
             let mut collection = document.study.collection.clone().ok_or("Study collection unavailable")?;
             let description = if full_line { "engine continuation" } else { "candidate move" };
-            let player_proposed = report["results"][turn as usize]["candidates"].as_array()
+            let row = report["results"][turn as usize]["candidates"].as_array()
                 .and_then(|items| items.iter().find(|c| c["vertex"] == serde_json::json!(candidate.vertex)))
-                .and_then(|c| c["user_move"].as_bool()).unwrap_or(false);
+                .ok_or("Candidate unavailable")?;
+            let player_proposed = row["user_move"] == true;
             let origin = if player_proposed { "Player-proposed, KataGo-investigated" } else { "KataGo suggested" };
-            let mut comment = format!("{origin} {description} from move {}\nBlack score lead: {:.2}; Black win probability: {:.2}%\nCandidate visits: {}; analysis visits per position: {}\nRules: {}; komi: {}\nAnalysis provenance: {}",
-                turn, candidate.score_lead, candidate.win_rate * 100.0, candidate.visits,
-                report["visits"], report["rules"], report["komi"], report["provenance"]);
-            if let Some(focused) = report["results"][turn as usize]["candidates"].as_array()
-                .and_then(|candidates| candidates.iter().find(|c| c["vertex"] == serde_json::json!(candidate.vertex)))
-                .and_then(|c| c.get("focused_provenance")) {
-                comment.push_str(&format!("\nFocused search after this candidate move; provenance: {focused}"));
+            let mut comment = format!("{origin} {description} from move {}\nBlack score lead: {:.2}; Black win probability: {:.2}%\nOriginal visit budget: {}; original root visits: {}\nRules: {}; komi: {}\nAnalysis provenance: {}",
+                turn, candidate.score_lead, candidate.win_rate * 100.0,
+                report["visits"], result.visits, report["rules"], report["komi"], report["provenance"]);
+            if let Some(focused) = row.get("focused_provenance") {
+                if !player_proposed {
+                    comment.push_str(&format!("\nOriginal candidate visits: {}", row["ranking_visits"]));
+                }
+                comment.push_str(&format!("\nFocused root visits after this move: {}\nFocused provenance: {focused}", candidate.visits));
+            } else {
+                comment.push_str(&format!("\nCandidate visits: {}", candidate.visits));
             }
             let vertices = if full_line { candidate.principal_variation.as_slice() }
                 else { std::slice::from_ref(&candidate.vertex) };
@@ -3016,7 +3020,7 @@ impl ffi::BermudaApp {
         self.as_mut().rust_mut().whole_game_stop = Some(WholeGameStop(Arc::clone(&stop)));
         self.as_mut().set_candidate_analysis_busy(true);
         self.as_mut().set_whole_game_busy(true);
-        self.as_mut().set_whole_game_status(QString::from(format!("Analysing chosen candidate at position {turn} · {visits} visits…")));
+        self.as_mut().set_whole_game_status(QString::from(format!("Analysing chosen candidate at position {turn} · visit budget: {visits}…")));
         let qt_thread = self.qt_thread();
         std::thread::spawn(move || {
             let result = (|| -> anyhow::Result<_> {
@@ -3121,7 +3125,7 @@ impl ffi::BermudaApp {
             Ok((run, position)) => {
                 self.as_mut().set_whole_game_notice(QString::default());
                 self.as_mut().rust_mut().whole_game_position = Some(position);
-                let status = format!("Saved analysis opened · {} / {} positions · {} · komi {} · {} visits",
+                let status = format!("Saved analysis opened · {} / {} positions · {} · komi {} · visit budget: {}",
                     run.results.len(), run.total(), run.request.rules, run.request.komi, run.request.max_visits);
                 self.as_mut().set_whole_game_report(QString::from(whole_game_report(&run)));
                 self.as_mut().set_whole_game_status(QString::from(status));
@@ -3153,7 +3157,7 @@ impl ffi::BermudaApp {
         rules: &QString, selection: KataGoSelection, focus_turn: Option<u32>) -> bool {
         if self.rust().whole_game_busy { return false; }
         let input = (|| -> Result<_, String> {
-            if !(10..=100_000).contains(&visits) { return Err("Visits must be between 10 and 100000".into()); }
+            if !(10..=100_000).contains(&visits) { return Err("Visit budget must be between 10 and 100000".into()); }
             let komi: f64 = komi.to_string().trim().parse().map_err(|_| "Enter a numerical komi".to_owned())?;
             if !komi.is_finite() { return Err("Komi must be finite".into()); }
             let rules = rules.to_string();

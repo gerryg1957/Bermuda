@@ -20,6 +20,11 @@ alternatives. When the played move is among saved candidates, its score gap from
 the first candidate is shown separately, using the player's perspective. This is
 from the earlier search and may disagree with the before/after loss estimate.
 
+Selected details show the requested visit budget and the actual root visits
+before the move. Hover over the counts for visits to the recommendation and
+the played move in that search. A missing played candidate has unavailable
+visits, even when a separate deeper search exists.
+
 Click dots to select moves. Repeated clicks cycle overlapping dots. Investigate
 opens the exact saved run and position on the board. Return to Move map preserves
 the collection, selection and thresholds. Refresh reloads saved evidence.

@@ -15,7 +15,7 @@ ColumnLayout {
     signal refreshRequested()
     readonly property var sets: Live.settings(report, from, to).map(function(g,i,all) {
         const sameLabel = all.filter(function(other) { return other.visits === g.visits && other.rules === g.rules && other.board_size === g.board_size }).length > 1
-        return Object.assign({},g,{label:qsTr("%1 visits · %2 · %3×%3 · %4 contributing games")
+        return Object.assign({},g,{label:qsTr("Visit budget: %1 · %2 · %3×%3 · %4 contributing games")
             .arg(g.visits).arg(g.rules).arg(g.board_size || 19).arg(g.games)
             + (sameLabel ? qsTr(" · engine/configuration %1").arg(i+1) : "")})
     }).concat(Live.allOption(report,from,to).map(function(g) {

@@ -250,7 +250,7 @@ ApplicationWindow {
                 const row = benchmarkRows[i]
                 seconds += row.seconds
                 visits += row.visits
-                lines.push(qsTr("Position %1: %2 visits in %3 s (%4 visits/s)")
+                lines.push(qsTr("Position %1: %2 root visits in %3 s (%4 visits/s)")
                     .arg(i + 1).arg(row.visits).arg(row.seconds.toFixed(2))
                     .arg((row.visits / row.seconds).toFixed(1)))
             }
@@ -6518,7 +6518,7 @@ menuBar: MenuBar {
                                                                      spacing: 6
 
                                                                      Label {
-                                                                         text: qsTr("Position visits:")
+                                                                         text: qsTr("Visit budget:")
                                                                      }
 
                                                                      SpinBox {

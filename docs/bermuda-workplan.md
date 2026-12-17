@@ -20,7 +20,8 @@ An open finding is not an approved change or evidence of actual data loss.
 | Check managed move-file paths | P0-04 | Open |
 | Review atomic import publication | P0-05 | Accepted |
 | Select standard evidence and check requested batch settings | P1-04, P1-05 | Accepted |
-| Check thresholds, candidate choices and interpretation | P1-01 to P1-03, P1-06, P1-13 | Open |
+| Check thresholds, candidate choices and interpretation | P1-01 to P1-03, P1-13 | Open |
+| Distinguish requested, root and candidate visits | P1-06 | Accepted |
 | Validate individual candidate evidence | P1-14 | Accepted |
 | Detect changed content at an existing source locator | P1-07 | Open |
 | Reject main-line setup edits in catalogue imports | P1-09 | Accepted |
@@ -37,6 +38,21 @@ Keep BQI research separate. No replacement calculation or retrospective
 rescoring has been approved. The existing packaging hold remains in force.
 
 ## Latest workflow update
+
+17 December 2026 — P1-06 accepted and implemented for review. Chamber and
+Move Map labelled the request as visits even when a search finished short.
+Both now show the budget and pre-move root count, with candidate counts in
+tooltips and the Chamber printout. [Review](whole-game-analysis.md) identifies
+separate post-move root visits. Reports and exports label settings as budgets.
+Missing evidence stays unavailable. Storage, snapshots, ranking, selection,
+scoring and engine requests are unchanged.
+
+All 17 focused library tests passed using disposable evidence, including a
+200 budget, 143 root visits and 89 and 7 candidate visits. Move Map and both
+trend JavaScript suites passed. A temporary Qt 6 offscreen test with stub
+data covered both dialogs and Review because PySide6 was unavailable.
+Qt 6 lint exited successfully with import and unqualified-access warnings.
+The release desktop build and `git diff --check` passed. No engine was run.
 
 17 December 2026 — P1-14 accepted and implemented for review. One malformed
 candidate could block a position or supply an invalid comparison.
@@ -1305,3 +1321,32 @@ an interactive Flatpak check on the tester's installation before packaging.
 - Adjustable thresholds and dates, selectable dots and return from board investigation.
 - Geometric distance is explicitly distinguished from strategic purpose; no conservative/optimistic classification is inferred.
 - Evaluate usefulness with real games before expanding the experiment.
+
+## Report Card enhancement — Lapses
+
+Agreed 17 December 2026. Awaiting implementation.
+
+Measure the frequency of games containing at least one exceptionally
+costly personal move, independently of general playing quality.
+
+- Use the configurable Chamber of Horrors threshold (initially 10 points).
+- Show the number and percentage of eligible analysed games containing
+  at least one qualifying personal move.
+- Count each game only once for the percentage.
+- Compare the current reporting period with the preceding equivalent period.
+- Add a Trends measure and direct access to the relevant Chamber positions.
+- Calculate from all eligible moves, independently of Chamber display
+  limits, reviewed status and the one-per-game display option.
+- Make the threshold and analysis coverage clear.
+- Use existing saved analysis without additional engine work.
+
+Lapses describes the observed outcome, not its psychological cause.
+Keep this measure separate from the experimental Bermuda Quality Index.
+
+## Outstanding presentation improvements
+
+- Apply the Trends convention of suppressing zero-count exceptions to
+  the Chamber of Horrors and Move Map where applicable.
+- Prefer human-readable visit descriptions, for example:
+  "1,029 visits (1,000 requested) · Japanese rules · Komi -5.5".
+  Retain individual candidate visit counts in tooltips.

@@ -5,6 +5,19 @@ use rusqlite::{Connection, OpenFlags};
 use serde_json::{Value, json};
 use crate::{Colour, analysis_position_from_states, game_analysis::{AnalysisStore, GameAnalysis}, project::Project};
 
+/// Original search before the move. Focused searches belong to other positions.
+pub(crate) fn move_visits(
+    entry: &mut Value,
+    budget: u64,
+    before: &crate::AnalysisResult,
+    played: Option<&crate::AnalysisCandidate>,
+) {
+    entry["visit_budget"] = json!(budget);
+    entry["root_visits"] = json!(before.visits);
+    entry["best_candidate_visits"] = json!(before.first_candidate().map(|c| c.visits));
+    entry["played_candidate_visits"] = json!(played.map(|c| c.visits));
+}
+
 pub(crate) fn settings_key(run: &GameAnalysis) -> Result<String> {
     // Keep the tuple shape used by Trends, grouping identified rebuilds by version.
     let (engine, network, config) = run.provenance.identity();

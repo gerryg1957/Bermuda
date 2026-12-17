@@ -4,7 +4,7 @@ function settings(snapshots, selected) {
     snapshots.filter(function(s) { return selected.indexOf(s.id) >= 0 }).forEach(function(s) {
         (s.trend_series || []).forEach(function(g) {
             if (!result.some(function(item) { return item.key === g.key }))
-                result.push({key: g.key, label: "Set " + (result.length + 1) + " · " + g.visits + " visits · " + g.rules + " · komi " + g.komi + " · " + g.board_size + "×" + g.board_size})
+                result.push({key: g.key, label: "Set " + (result.length + 1) + " · Visit budget: " + (g.visits ?? "unavailable") + " · " + g.rules + " · komi " + g.komi + " · " + g.board_size + "×" + g.board_size})
         })
     })
     return result

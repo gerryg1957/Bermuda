@@ -1,6 +1,6 @@
 # Whole-game analysis
 
-Open a personal game, a selected professional game, or a Study. In Study, choose **KataGo → Whole game…**. Select visits per position, komi and rules,
+Open a personal game, a selected professional game, or a Study. In Study, choose **KataGo → Whole game…**. Select the visit budget per position, komi and rules,
 then **Start analysis** (or **Resume analysis** for a partial report). The review workspace covers the area left of the board, including the game tree;
 the board and divider keep their sizes. **Return to database** or **Return to
 Study** reveals the previous view without resetting its search. Returning does
@@ -108,7 +108,10 @@ the player who moved. Negative values are retained in storage. The list shows
 the largest 20 estimates of at least one point. These are noisy comparisons of
 two independent searches, particularly at low visits, not definitive mistake
 labels. Final positions (including passes) are analysed, but resignation is
-not treated as a move. Visits shown beside a position are actual engine visits.
+not treated as a move. The visit budget is the requested maximum per position.
+Review shows the actual root visits reported for the selected position in
+Summary. These can fall short of the budget. Each candidate row shows the
+visits allocated to that move within the search.
 Rate and ETA are rough position-throughput estimates for newly completed work.
 
 ## Acceptance checks
@@ -186,9 +189,11 @@ and retains previous results.
 The request includes the original game history followed by the selected move.
 KataGo therefore searches the replies to that move, even if it originally gave
 the move little attention. Completed results update that candidate's estimate,
-visit count and graphical continuation. Letters remain stable. These focused
-visits describe a separate search after the move; they are not added to the
-whole-game visit total or used to alter its score graph or decisions list.
+graphical continuation and displayed count. Review labels this count as root
+visits after the move. Hover over a refined engine candidate to see its
+original candidate visits. A trial outside the saved list has no such count.
+The focused request budget cannot be inferred from the result. Letters,
+whole-game totals, the score graph and the decisions list stay unchanged.
 
 Completed refinements are stored alongside the matching game analysis and
 restored with it. Engine/network/configuration hashes must match the original
@@ -246,7 +251,7 @@ on the user's machine.
 KataGo markers no longer share the red pattern-search circles or encode visits
 through their size. A filled teal marker identifies the unrestricted search's
 recommendation; quieter blue markers identify alternatives. Explicit visit
-counts remain in the candidate rows. A focused search's forced visit count
+counts remain in the candidate rows. A focused search's root visit count
 does not promote that move to the unrestricted search recommendation.
 
 **Why not this?** restores the source position and lets the player click a
@@ -281,7 +286,7 @@ Recorded komi takes precedence. The catalogue has no separate rules field,
 so choose the appropriate rules and compare only matching saved requests.
 
 **Analysis → Use saved run as standard** in Review pins the engine, network,
-configuration, policy, perspective, rules and visits of an identified complete
+configuration, policy, perspective, rules and visit budget of an identified complete
 run. The game's komi is not copied to other games. To change the reference,
 select another saved run. Bermuda never picks a reference from the store.
 
@@ -348,7 +353,7 @@ and interactive acceptance must be checked on the maintainer's Qt toolchain.
 Study's KataGo panel now presents **Review whole game…** and **Analyse this
 position** together. The former opens the existing graph/review workflow; the
 latter starts focused analysis of the displayed board. The adjacent visit field
-is labelled **Position visits**; whole-game settings remain in game review.
+is labelled **Visit budget**; whole-game settings remain in game review.
 
 Completion text and progress must belong to the displayed review mode. Moving
 to another position without a focused result shows readiness rather than stale

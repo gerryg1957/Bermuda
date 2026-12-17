@@ -308,9 +308,9 @@ Frame {
                 Layout.fillWidth: true; wrapMode: Text.Wrap
                 visible: panel.queue.remaining > 0 || batchSettings.visible
                 text: panel.queue.remaining > 0
-                    ? qsTr("Saved queue · %1 visits · %2 rules. Resume uses its original settings. New imports do not join this queue.").arg(panel.queue.visits).arg(panel.queue.rules)
+                    ? qsTr("Saved queue · visit budget: %1 · %2 rules. Resume uses its original settings. New imports do not join this queue.").arg(panel.queue.visits).arg(panel.queue.rules)
                     : !includeCompleted.checked ? qsTr("Only games without a completed analysis will be queued.")
-                    : qsTr("Skip completed matches · %1 visits · %2 rules · recorded komi (fallback %3). Matching checkpoints are reused; other saved runs are retained.").arg(batchVisits.value).arg(batchRules.currentText).arg(batchKomi.text)
+                    : qsTr("Skip completed matches · visit budget: %1 · %2 rules · recorded komi (fallback %3). Matching checkpoints are reused; other saved runs are retained.").arg(batchVisits.value).arg(batchRules.currentText).arg(batchKomi.text)
             }
             Flow {
                 visible: panel.queue.remaining > 0
@@ -339,7 +339,7 @@ Frame {
                     Layout.columnSpan: 2
                     text: qsTr("Include completed games with other settings")
                 }
-                Label { text: qsTr("Visits / position") }
+                Label { text: qsTr("Visit budget per position") }
                 SpinBox { id: batchVisits; from: 10; to: 100000; value: panel.visitBudget; editable: true }
                 Label { text: qsTr("Analysis rules") }
                 ComboBox { id: batchRules; currentIndex: Math.max(0, model.indexOf(panel.standardRules)); model: ["japanese", "chinese", "aga", "tromp-taylor"] }
@@ -350,7 +350,7 @@ Frame {
                     enabled: batchKomi.text.trim().length > 0 && Number.isFinite(Number(batchKomi.text))
                     onClicked: panel.saveStandard(batchVisits.value, batchRules.currentText, Number(batchKomi.text))
                 }
-                Label { text: qsTr("Standard · %1 visits · %2 · fallback %3").arg(panel.visitBudget).arg(panel.standardRules).arg(panel.standardKomi); wrapMode: Text.Wrap; Layout.fillWidth: true }
+                Label { text: qsTr("Standard · visit budget: %1 · %2 · fallback %3").arg(panel.visitBudget).arg(panel.standardRules).arg(panel.standardKomi); wrapMode: Text.Wrap; Layout.fillWidth: true }
             }
         }
         BusyIndicator { running: reportModel.loading; visible: running; Layout.alignment: Qt.AlignHCenter }

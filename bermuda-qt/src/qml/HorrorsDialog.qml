@@ -3,6 +3,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import org.bermuda.app
+import "VisitCounts.js" as Visits
 
 Dialog {
     leftPadding: 16
@@ -126,6 +127,7 @@ Dialog {
             model: dialog.report.entries || []
             ScrollBar.vertical: ScrollBar {}
             delegate: Frame {
+                id: card
                 required property var modelData
                 width: ListView.view.width
                 height: cardContents.implicitHeight + topPadding + bottomPadding
@@ -146,7 +148,15 @@ Dialog {
                         Label { text: qsTr("Played: %1 · Recommendation: %2").arg(modelData.played).arg(modelData.best || "not saved"); font.bold: true; wrapMode: Text.Wrap; Layout.fillWidth: true }
                         Label { text: qsTr("Estimated loss: %1 points\nWin chance: %2% → %3%").arg(modelData.loss.toFixed(1)).arg((modelData.win_before*100).toFixed(1)).arg((modelData.win_after*100).toFixed(1)) }
                         Label { visible: modelData.already_unlikely; text: qsTr("Win estimate was already at or below 5%."); wrapMode: Text.Wrap; Layout.fillWidth: true }
-                        Label { text: qsTr("%1 visits · %2 · komi %3").arg(modelData.visits).arg(modelData.rules).arg(modelData.komi) }
+                        Label {
+                            Layout.fillWidth: true
+                            wrapMode: Text.Wrap
+                            text: Visits.position(card.modelData) + qsTr(" · %1 · komi %2").arg(card.modelData.rules).arg(card.modelData.komi)
+                            ToolTip.visible: visitHover.hovered
+                            ToolTip.text: Visits.candidates(card.modelData)
+                            Accessible.description: ToolTip.text
+                            HoverHandler { id: visitHover }
+                        }
                         Button { text: qsTr("Investigate"); onClicked: dialog.investigate(modelData) }
                         CheckBox { text: qsTr("Reviewed"); checked: dialog.reviewed[dialog.key(modelData)] === true; onToggled: dialog.mark(modelData, checked) }
                     }

@@ -10,6 +10,10 @@ function report(id,group,date,ids,buckets,key='cpu') {
 const a=report(1,1,'2026-10-01',[1],[50,30,10,10]);
 const b=report(2,2,'2026-11-01',[2,3],[160,20,10,10]);
 const c=report(3,1,'2026-10-01',[1],[60,20,10,10],'gpu');
+assert.match(t.settings([a],[1])[0].label, /Visit budget: 200/);
+const legacy=report(4,4,'2026-10-01',[4],[1,0,0,0]);
+delete legacy.trend_series[0].visits;
+assert.match(t.settings([legacy],[4])[0].label, /Visit budget: unavailable/);
 let p=t.points([b,a],[1,2],'cpu',0);
 assert.equal(p[0].percent,50); assert.equal(p[1].percent,80); // normalise unequal denominators
 assert.equal(t.overlaps(p),false); assert.equal(p[0].id,1); // game dates, not list/save order

@@ -50,7 +50,8 @@ pub fn build(project: &Project, analysis: &Path, from: &str, to: &str) -> Result
             e["played"]=json!(crate::horrors::vertex(&actual.vertex));
             e["best"]=json!(crate::horrors::vertex(&best.vertex));
             e["candidate_gap"]=json!(gap);
-            e["visits"]=json!(run.request.max_visits);e["rules"]=json!(run.request.rules);
+            crate::personal_report::move_visits(&mut e, run.request.max_visits, before, candidate);
+            e["rules"]=json!(run.request.rules);
             e["komi"]=json!(run.request.komi);e["board_size"]=json!(run.request.board_size);
             entries.push(e);
         }

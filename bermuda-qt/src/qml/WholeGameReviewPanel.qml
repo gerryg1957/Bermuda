@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import "VisitCounts.js" as Visits
 
 Frame {
     id: panel
@@ -403,7 +404,7 @@ Frame {
             }
             Label {
                 Layout.fillWidth: true; wrapMode: Text.Wrap
-                text: panel.report.rules ? qsTr("Saved analysis: %1 · komi %2 · %3 visits").arg(panel.report.rules).arg(panel.report.komi).arg(panel.report.visits) : ""
+                text: panel.report.rules ? qsTr("Saved analysis: %1 · komi %2 · visit budget: %3").arg(panel.report.rules).arg(panel.report.komi).arg(Visits.count(panel.report.visits)) : ""
             }
             Label {
                 Layout.fillWidth: true
@@ -471,7 +472,7 @@ Frame {
             columns: 2
             enabled: !panel.controller || !panel.controller.whole_game_busy
             Label { text: qsTr("Settings for the next analysis"); Layout.columnSpan: 2; Layout.fillWidth: true; wrapMode: Text.Wrap }
-            Label { text: qsTr("Visits / position") }
+            Label { text: qsTr("Visit budget per position") }
             SpinBox { id: visits; from: 10; to: 100000; value: panel.visitBudget; editable: true; Layout.fillWidth: true }
             Label { text: qsTr("Analysis komi") }
             TextField { id: komiInput; text: panel.komi; Layout.fillWidth: true }
@@ -790,9 +791,19 @@ Frame {
                             required property int index
                             Layout.fillWidth: true
                             highlighted: panel.selectedCandidate === index
+                            ToolTip.visible: hovered && modelData.focused === true && !modelData.user_move
+                            ToolTip.text: qsTr("Original candidate visits: %1").arg(Visits.count(modelData.ranking_visits))
                             contentItem: ColumnLayout {
                                 Label { text: panel.candidateLabel(index) + " · " + panel.vertexName(modelData.vertex) + " · " + panel.scoreName(modelData.score_lead) + (modelData.recommended ? qsTr(" · Best move (KataGo recommendation)") : modelData.user_move ? qsTr(" · Your idea") : qsTr(" · Alternative")); Layout.fillWidth: true; wrapMode: Text.Wrap }
-                                Label { text: qsTr("Black win estimate %1% · %2 visits").arg((modelData.win_rate * 100).toFixed(1)).arg(modelData.visits) + (modelData.focused ? qsTr(" · deeper search") : ""); Layout.fillWidth: true; wrapMode: Text.Wrap; opacity: 0.8 }
+                                Label {
+                                    Layout.fillWidth: true
+                                    wrapMode: Text.Wrap
+                                    opacity: 0.8
+                                    text: qsTr("Black win estimate %1%").arg((modelData.win_rate * 100).toFixed(1))
+                                        + (modelData.focused
+                                            ? qsTr(" · Deeper search after move: %1 root visits").arg(Visits.count(modelData.visits))
+                                            : qsTr(" · %1 candidate visits").arg(Visits.count(modelData.visits)))
+                                }
                             }
                             onClicked: panel.chooseCandidate(index)
                         }
@@ -826,13 +837,13 @@ Frame {
                     Flow {
                         Layout.fillWidth: true
                         spacing: 4
-                        Label { text: qsTr("Deeper search visits"); height: deeperVisits.implicitHeight; verticalAlignment: Text.AlignVCenter }
+                        Label { text: qsTr("Deeper search budget"); height: deeperVisits.implicitHeight; verticalAlignment: Text.AlignVCenter }
                         SpinBox {
                             id: deeperVisits
                             from: 10; to: 100000; value: 1000; stepSize: 100
                             editable: true
                             enabled: !panel.controller || !panel.controller.whole_game_busy
-                            Accessible.name: qsTr("Visits for chosen candidate")
+                            Accessible.name: qsTr("Visit budget after chosen move")
                         }
                         Button {
                             text: qsTr("Analyse this candidate more deeply")
@@ -950,7 +961,7 @@ Frame {
                     }
                 }
                 Label { text: qsTr("These are estimates to investigate, especially at low visits."); wrapMode: Text.Wrap; Layout.fillWidth: true; opacity: 0.8 }
-                Label { visible: panel.currentResult !== null; text: panel.currentResult ? qsTr("Position %1 · %2 actual visits").arg(panel.selectedTurn).arg(panel.currentResult.visits) : ""; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                Label { visible: panel.currentResult !== null; text: panel.currentResult ? qsTr("Position %1 · %2 root visits").arg(panel.selectedTurn).arg(Visits.count(panel.currentResult.visits)) : ""; wrapMode: Text.Wrap; Layout.fillWidth: true }
                 Label { visible: text.length > 0; text: panel.currentResult ? (panel.currentResult.warnings || []).join("\n") : ""; wrapMode: Text.Wrap; Layout.fillWidth: true }
                 Label { id: navigationNotice; Layout.fillWidth: true; wrapMode: Text.Wrap; text: "" }
             }

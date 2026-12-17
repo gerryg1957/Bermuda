@@ -11,7 +11,7 @@ class Model(QObject):
     changed=Signal()
     @Property(str,notify=changed)
     def report_json(self):
-        return json.dumps({"games":1,"entries":[{"game_id":1,"run_id":"saved","title":"Me — Other","date":"2026-11-20","colour":"Black","move":1,"distance":2.8,"loss":7.5,"played":"D16","best":"F14","candidate_gap":0.5,"visits":1000,"rules":"japanese","komi":6.5,"board_size":19},{"game_id":1,"run_id":"saved","title":"Me — Other","date":"2026-11-20","colour":"Black","move":3,"distance":12,"loss":0.5,"played":"Q4","best":"D4","candidate_gap":None,"visits":1000,"rules":"japanese","komi":6.5,"board_size":19}]})
+        return json.dumps({"games":1,"entries":[{"game_id":1,"run_id":"saved","title":"Me — Other","date":"2026-11-20","colour":"Black","move":1,"distance":2.8,"loss":7.5,"played":"D16","best":"F14","candidate_gap":0.5,"visit_budget":1000,"root_visits":823,"best_candidate_visits":390,"played_candidate_visits":53,"rules":"japanese","komi":6.5,"board_size":19},{"game_id":1,"run_id":"saved","title":"Me — Other","date":"2026-11-20","colour":"Black","move":3,"distance":12,"loss":0.5,"played":"Q4","best":"D4","candidate_gap":None,"visit_budget":1000,"root_visits":941,"best_candidate_visits":341,"played_candidate_visits":None,"rules":"japanese","komi":6.5,"board_size":19}]})
     @Property(str,notify=changed)
     def error_message(self): return ""
     @Property(bool,notify=changed)

@@ -11,8 +11,10 @@ The threshold is your study preference, not a rank category.
 The collection uses complete [saved analyses](whole-game-analysis.md#standard-whole-game-analysis)
 for canonical personal games. Only your moves with consecutive before/after
 estimates enter the list. Coverage separately counts partial games, games
-with other settings and games awaiting analysis. Each card shows the saved
-budget, rules and komi. Expand **Mixed analysis settings** for details
+with other settings and games awaiting analysis. Each card shows the requested visit budget, actual root visits before
+the move, rules and komi. Hover over the counts to see candidate visits for
+the recommendation and the played move from that same search. The printable
+copy includes both counts. Missing evidence is marked unavailable. Expand **Mixed analysis settings** for details
 about the displayed games. **Matching settings only** follows Report Card.
 
 The board is immediately before the move: a red square marks your recorded

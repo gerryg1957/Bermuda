@@ -940,7 +940,9 @@ mod tests {
         assert_eq!(pdf["groups"][0]["cards"][0]["stones"], json!([]));
         assert_eq!(pdf["groups"][0]["cards"][0]["move"], 1);
         assert_eq!(pdf["subtitle"], "CPU");
+        assert!(pdf["groups"][0]["description"].as_str().unwrap().contains("Visit budget: 200"));
         let html = crate::snapshot_html::render(first, &a)?;
+        assert!(html.contains("Visit budget: 200"));
         assert!(!html.contains("<script>"));
         assert!(!html.contains("<img src=x"));
         assert!(html.contains("&lt;script&gt;"));

@@ -10,7 +10,7 @@ class Model(QObject):
     changed=Signal()
     @Property(str,notify=changed)
     def report_json(self):
-        return json.dumps({"games":1,"entries":[{"key":"1:1","title":"Me — Other","date":"2026-11-20","colour":"Black","move":1,"black_rank":"7k","white_rank":"6k","played":"D16","best":"Q16","loss":4.5,"win_before":0.7,"win_after":0.5,"already_unlikely":False,"visits":1000,"rules":"japanese","komi":6.5,"svg":'<svg xmlns="http://www.w3.org/2000/svg" width="400" height="400"><rect width="400" height="400" fill="tan"/></svg>'}]})
+        return json.dumps({"games":1,"entries":[{"key":"1:1","title":"Me — Other","date":"2026-11-20","colour":"Black","move":1,"black_rank":"7k","white_rank":"6k","played":"D16","best":"Q16","loss":4.5,"win_before":0.7,"win_after":0.5,"already_unlikely":False,"visit_budget":1000,"root_visits":823,"best_candidate_visits":390,"played_candidate_visits":53,"rules":"japanese","komi":6.5,"svg":'<svg xmlns="http://www.w3.org/2000/svg" width="400" height="400"><rect width="400" height="400" fill="tan"/></svg>'}]})
     @Property(str,notify=changed)
     def error_message(self): return ""
     @Property(bool,notify=changed)

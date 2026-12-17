@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import org.bermuda.app
+import "VisitCounts.js" as Visits
 import "MoveMap.js" as Map
 
 Dialog {
@@ -128,7 +129,20 @@ Dialog {
             contentItem: ColumnLayout {
                 Label { text: dialog.entry ? dialog.entry.title+" · "+(dialog.entry.date || qsTr("Undated"))+" · "+qsTr("move %1 · You: %2").arg(dialog.entry.move).arg(dialog.entry.colour) : qsTr("Select a move to investigate."); font.bold:true; wrapMode:Text.Wrap; Layout.fillWidth:true }
                 Label { visible: !!dialog.entry; text: dialog.entry ? qsTr("Played %1 · Recommendation %2 · Distance %3 · Estimated loss %4 points").arg(dialog.entry.played).arg(dialog.entry.best).arg(dialog.entry.distance.toFixed(1)).arg(dialog.entry.loss.toFixed(1)) : ""; wrapMode:Text.Wrap; Layout.fillWidth:true }
-                Label { visible: !!dialog.entry; text: dialog.entry ? (dialog.entry.candidate_gap === null ? qsTr("Your move was not among the saved candidates.") : qsTr("Also a saved candidate: %1 points behind the first choice in that search.").arg(dialog.entry.candidate_gap.toFixed(1)))+" · "+qsTr("%1 visits · %2 · komi %3 · %4×%4").arg(dialog.entry.visits).arg(dialog.entry.rules).arg(dialog.entry.komi).arg(dialog.entry.board_size) : ""; wrapMode:Text.Wrap; Layout.fillWidth:true }
+                Label {
+                    visible: !!dialog.entry
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    text: dialog.entry ? (dialog.entry.candidate_gap === null
+                        ? qsTr("Your move was not among the saved candidates.")
+                        : qsTr("Also a saved candidate: %1 points behind the first choice in that search.").arg(dialog.entry.candidate_gap.toFixed(1)))
+                        + " · " + Visits.position(dialog.entry)
+                        + qsTr(" · %1 · komi %2 · %3×%3").arg(dialog.entry.rules).arg(dialog.entry.komi).arg(dialog.entry.board_size) : ""
+                    ToolTip.visible: visitHover.hovered && visible
+                    ToolTip.text: dialog.entry ? Visits.candidates(dialog.entry) : ""
+                    Accessible.description: ToolTip.text
+                    HoverHandler { id: visitHover }
+                }
                 Label { visible: !!dialog.entry && dialog.entry.distance === 0; text: qsTr("You played the saved recommendation. This before-and-after score change is an estimate revision, not evidence that you chose a different move."); color: "#7952a3"; Layout.fillWidth: true; wrapMode: Text.Wrap }
                 Button { text: qsTr("Investigate on board"); enabled: !!dialog.entry && !mapModel.loading; onClicked: dialog.investigate(dialog.entry) }
             }

@@ -20,6 +20,11 @@ Report Card, live Trends, Chamber and new snapshots share the
 Focused results never count. Partial runs remain reviewable and contribute
 coverage only. Refresh reads existing evidence without starting the engine.
 
+Report settings, trends and snapshot exports show the requested visit budget
+per position. The saved group field `visits` records that setting. It cannot
+establish actual root or candidate visits for a move. Open the saved analysis
+in Review for position evidence.
+
 Consistency counts the player's assessed moves in four estimated-loss bands:
 less than 1, 1 to below 3, 3 to below 5, and 5 or more points. Estimated gains
 remain in the first band. Loss is the change between consecutive position
