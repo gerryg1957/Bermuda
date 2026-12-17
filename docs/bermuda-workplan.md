@@ -22,7 +22,8 @@ An open finding is not an approved change or evidence of actual data loss.
 | Check thresholds, candidate choices, run selection and interpretation | P1-01 to P1-06, P1-13 to P1-14 | Open |
 | Detect changed content at an existing source locator | P1-07 | Open |
 | Reject main-line setup edits in catalogue imports | P1-09 | Accepted |
-| Review imports, catalogue identity, startup recovery, export privacy and remote matching | P1-10 to P1-12, P1-15 to P1-16 | Open |
+| Reject multi-game SGF collections in catalogue imports | P1-10 | Accepted |
+| Review imports, catalogue identity, startup recovery, export privacy and remote matching | P1-11 to P1-12, P1-15 to P1-16 | Open |
 | Retire OGS receipts on occurrence removal | P1-08 | Verified |
 | Decide what each report contributes and what to retain | Parts 4–5, 15 | Open |
 | Review pattern search, joseki, studies, engine workflows and usability | Parts 7–9 | Open |
@@ -33,6 +34,12 @@ Keep BQI research separate. No replacement calculation or retrospective
 rescoring has been approved. The existing packaging hold remains in force.
 
 ## Latest workflow update
+
+17 December 2026 — P1-10 implemented for review. Catalogue imports now share
+the My Games single-game check to avoid silently dropping later games.
+Rejections report the top-level game count and batches continue. Side
+variations and Studies are unchanged. Six focused tests passed using
+disposable data, including both catalogue batches. The Qt release build passed.
 
 17 December 2026 — P1-09 implemented for review. Professional Games and My
 Games catalogue played games. Flattening later setup into the initial board

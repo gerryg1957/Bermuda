@@ -22,7 +22,6 @@ pub fn import_files(project: &Project, paths: &[PathBuf], stop: &AtomicBool,
         if stop.load(Ordering::Relaxed) { summary.cancelled = true; break; }
         let result = (|| -> Result<()> {
             let collection = crate::parse_collection(&std::fs::read(path)?)?;
-            ensure!(collection.trees.len() == 1, "Select a single-game SGF; this file contains {} games", collection.trees.len());
             let record = crate::importer::extract_catalogue_game(&collection)?;
             ensure!(!record.moves.is_empty(), "This is a position without game moves");
             let locator = crate::canonical_hash_hex(&record)?;

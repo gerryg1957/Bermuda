@@ -49,6 +49,15 @@ fn rejects_setup_after_pass_across_branches_and_mixed_first_moves() -> Result<()
 }
 
 #[test]
+fn catalogue_rejects_multiple_games_without_changing_study_extraction() -> Result<()> {
+    let collection = parse_collection(b"(;B[aa])(;B[bb])(;B[cc])")?;
+    let error = extract_catalogue_game(&collection).unwrap_err();
+    assert!(error.to_string().contains("3 games"), "{error}");
+    assert!(bermuda::extract_main_variation(&collection).is_ok());
+    Ok(())
+}
+
+#[test]
 fn catalogue_batches_publish_only_valid_games() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let dir = temp.path().join("sgfs");
@@ -58,6 +67,7 @@ fn catalogue_batches_publish_only_valid_games() -> Result<()> {
         "(;HA[2]AB[dd][pp];W[pd])",
         "(;B[aa];AW[bb];W[cc])",
         "(;B[dd]AB[ee])",
+        "(;B[aa])(;B[bb])",
         "(;B[pp](;W[qq])(;AE[pp]))",
     ]
     .iter()
@@ -71,14 +81,15 @@ fn catalogue_batches_publish_only_valid_games() -> Result<()> {
         let project = ProjectManager::new().create(name, temp.path().join(name))?;
         let errors = if name == "Professional" {
             let summary = import_directory::run(&project, "Test", "1", &dir)?;
-            assert_eq!((summary.imported, summary.errors), (2, 2));
+            assert_eq!((summary.imported, summary.errors), (2, 3));
             fs::read_to_string(summary.error_log.unwrap())?
         } else {
             let summary =
                 personal_import::import_files(&project, &paths, &AtomicBool::new(false), |_| {})?;
-            assert_eq!((summary.added, summary.errors.len()), (2, 2));
+            assert_eq!((summary.added, summary.errors.len()), (2, 3));
             summary.errors.join("\n")
         };
+        assert!(errors.contains("2 games"), "{errors}");
         assert!(errors.contains("after move 1") && errors.contains("mixes a move"));
         assert_eq!(errors.matches("as a Study").count(), 2);
         let db = database::open(&project.database_root())?;

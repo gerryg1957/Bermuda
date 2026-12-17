@@ -1,4 +1,4 @@
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 
 use crate::{
     GameRecord, canonical_hash, database, extract_main_variation, game,
@@ -30,6 +30,11 @@ pub enum ImportOutcome {
 /// Check setup timing before GameRecord collapses setup into the initial board.
 /// Follow only the first continuation, just as extract_main_variation does.
 pub fn extract_catalogue_game(collection: &crate::sgf::Collection) -> Result<GameRecord> {
+    ensure!(
+        collection.trees.len() == 1,
+        "Select a single-game SGF; this file contains {} games",
+        collection.trees.len()
+    );
     let mut branch = collection.trees.first();
     let mut moves = 0usize;
     while let Some(tree) = branch {
