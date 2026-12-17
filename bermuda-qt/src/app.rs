@@ -89,6 +89,10 @@ mod ffi {
         fn project_exists(self: &BermudaApp, project_path: &QString) -> bool;
 
         #[qinvokable]
+        #[cxx_name = "projectPathPresent"]
+        fn project_path_present(self: &BermudaApp, project_path: &QString) -> bool;
+
+        #[qinvokable]
         #[cxx_name = "personalProjectPath"]
         fn personal_project_path(self: &BermudaApp) -> QString;
 
@@ -1191,6 +1195,13 @@ impl ffi::BermudaApp {
         let path = project_path.to_string();
 
         !path.trim().is_empty() && ProjectManager::new().open(Path::new(&path)).is_ok()
+    }
+
+    fn project_path_present(&self, project_path: &QString) -> bool {
+        // An inaccessible or broken managed folder is not a first run.
+        let path = project_path.to_string();
+        !path.is_empty()
+            && !matches!(std::fs::symlink_metadata(path), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
     }
 
     fn personal_project_path(&self) -> QString {

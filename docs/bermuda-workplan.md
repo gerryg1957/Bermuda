@@ -23,7 +23,8 @@ An open finding is not an approved change or evidence of actual data loss.
 | Detect changed content at an existing source locator | P1-07 | Open |
 | Reject main-line setup edits in catalogue imports | P1-09 | Accepted |
 | Reject multi-game SGF collections in catalogue imports | P1-10 | Accepted |
-| Review imports, catalogue identity, startup recovery, export privacy and remote matching | P1-11 to P1-12, P1-15 to P1-16 | Open |
+| Review imports, catalogue identity, export privacy and remote matching | P1-11, P1-15 to P1-16 | Open |
+| Allow startup after a database open failure | P1-12 | Accepted |
 | Retire OGS receipts on occurrence removal | P1-08 | Verified |
 | Decide what each report contributes and what to retain | Parts 4–5, 15 | Open |
 | Review pattern search, joseki, studies, engine workflows and usability | Parts 7–9 | Open |
@@ -34,6 +35,15 @@ Keep BQI research separate. No replacement calculation or retrospective
 rescoring has been approved. The existing packaging hold remains in force.
 
 ## Latest workflow update
+
+17 December 2026 — P1-12 implemented for review. A failed professional
+catalogue load now ends the startup wait and shows the path and error.
+Users can open the existing chooser or continue without a database.
+If neither default validates, a present or previously opened managed path
+still gets an open attempt so a missing or damaged database is distinguishable
+from first run. Default precedence and settings are unchanged.
+Disposable catalogue and startup handler tests passed. The Qt release build
+passed and an isolated launch showed the failure screen for corrupt SQLite.
 
 17 December 2026 — P1-10 implemented for review. Catalogue imports now share
 the My Games single-game check to avoid silently dropping later games.

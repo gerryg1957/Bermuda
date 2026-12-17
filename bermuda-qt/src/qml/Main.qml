@@ -66,16 +66,17 @@ ApplicationWindow {
         : ""
 
     /*
-     * Startup presentation has three user-visible phases:
+     * Startup presentation has four user-visible phases:
      *   welcome  - no professional-game database is available yet;
      *   loading  - an existing database is opening;
+     *   failed   - choose another database or continue without one;
      *   ready    - show the normal Bermuda workspace.
      */
     property string startupMode: "detecting"
     property bool startupMinimumElapsed: false
 
     function finishStartupIfReady() {
-        if (startupMode === "loading" && gameList.projectLoaded
+        if (startupMode === "loading" && gameList.databaseProjectLoaded
                 && startupMinimumElapsed)
             startupMode = "ready"
     }
@@ -1169,6 +1170,8 @@ ApplicationWindow {
         }
         if (root.clearProjectSelection() === false)
             return false
+        if (root.startupMode === "failed")
+            root.startupMode = "loading"
         if (root.projectPath === path)
             gameList.reloadDatabaseProject()
         else
@@ -1184,6 +1187,22 @@ ApplicationWindow {
         if (root.legacyManagedProjectPath.length > 0
                 && gameController.projectExists(root.legacyManagedProjectPath))
             return root.legacyManagedProjectPath
+        return ""
+    }
+
+    function startupDatabasePath() {
+        const available = defaultDatabasePath()
+        if (available) return available
+
+        // Let the catalogue report the actual error for a damaged or
+        // previously opened default. Never auto-open a recent alternative.
+        let known = []
+        try { known = JSON.parse(uiSettings.knownDatabasePathsJson) } catch (error) {}
+        for (const path of [managedProjectPath, legacyManagedProjectPath]) {
+            if (path && (gameController.projectPathPresent(path)
+                         || (Array.isArray(known) && known.includes(path))))
+                return path
+        }
         return ""
     }
 
@@ -4191,7 +4210,7 @@ menuBar: MenuBar {
 
         if (root.projectPath.length === 0) {
             // Open the default directly; the chooser is only for switching.
-            const defaultPath = root.defaultDatabasePath()
+            const defaultPath = root.startupDatabasePath()
             if (defaultPath.length > 0)
                 root.projectPath = defaultPath
             else
@@ -4418,7 +4437,7 @@ menuBar: MenuBar {
                     Layout.preferredHeight: 255
 
                     currentIndex:
-                        root.startupMode === "welcome" ? 0 : 1
+                        root.startupMode === "welcome" ? 0 : root.startupMode === "failed" ? 2 : 1
 
                     Frame {
                         padding: 22
@@ -4514,7 +4533,7 @@ menuBar: MenuBar {
                         Label {
                             Layout.fillWidth: true
 
-                            text: gameList.projectLoaded
+                            text: gameList.databaseProjectLoaded
                                 ? qsTr("Ready to study")
                                 : qsTr("Opening professional games database…")
                             color: "#172033"
@@ -4526,7 +4545,7 @@ menuBar: MenuBar {
                             Layout.alignment: Qt.AlignHCenter
                             Layout.preferredWidth: 620
                             Layout.preferredHeight: 10
-                            visible: !gameList.projectLoaded
+                            visible: !gameList.databaseProjectLoaded
 
                             Rectangle {
                                 anchors.fill: parent
@@ -4587,7 +4606,7 @@ menuBar: MenuBar {
                         Label {
                             Layout.fillWidth: true
 
-                            text: gameList.projectLoaded
+                            text: gameList.databaseProjectLoaded
                                 ? qsTr("Your professional games database is ready.")
                                 : qsTr("Preparing database and search tools…")
                             color: "#64748b"
@@ -4597,12 +4616,53 @@ menuBar: MenuBar {
                         Button {
                             Layout.alignment: Qt.AlignHCenter
                             text: qsTr("Continue")
-                            enabled: gameList.projectLoaded
+                            enabled: gameList.databaseProjectLoaded
                             onClicked: root.startupMode = "ready"
                         }
 
                         Item {
                             Layout.fillHeight: true
+                        }
+                    }
+
+                    ColumnLayout {
+                        spacing: 12
+
+                        Label {
+                            text: qsTr("Could not open the professional games database")
+                            color: "#172033"
+                            font.pixelSize: 22
+                            Layout.fillWidth: true
+                            wrapMode: Text.Wrap
+                        }
+
+                        ScrollView {
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            contentWidth: availableWidth
+                            clip: true
+
+                            Label {
+                                text: root.projectPath + "\n" + gameList.databaseError
+                                textFormat: Text.PlainText
+                                color: "#334155"
+                                wrapMode: Text.Wrap
+                            }
+                        }
+
+                        RowLayout {
+                            Button {
+                                text: qsTr("Open another database…")
+                                highlighted: true
+                                onClicked: databaseChooser.open()
+                            }
+                            Button {
+                                text: qsTr("Continue without database")
+                                onClicked: {
+                                    root.projectPath = ""
+                                    root.startupMode = "ready"
+                                }
+                            }
                         }
                     }
                 }
@@ -4692,13 +4752,16 @@ menuBar: MenuBar {
             databaseProjectPath: root.projectPath
             myGamesProjectPath: root.personalProjectPath
 
-            onProjectLoadedChanged: {
-                root.finishStartupIfReady()
+            onDatabaseLoadFailed: {
+                if (root.startupMode === "loading")
+                    root.startupMode = "failed"
             }
 
             onDatabaseProjectLoadedChanged: {
-                if (databaseProjectLoaded)
+                if (databaseProjectLoaded) {
                     root.rememberDatabase(root.projectPath)
+                    root.finishStartupIfReady()
+                }
             }
 
             onShowingMyGamesChanged:

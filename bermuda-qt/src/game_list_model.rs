@@ -894,7 +894,7 @@ fn load_catalogue_page(
                 })
             }
         })
-        .map_err(|error| error.to_string())
+        .map_err(|error| format!("{error:#}"))
 }
 
 fn optional_text(value: &Option<String>) -> String {
@@ -908,5 +908,35 @@ where
     match value {
         Some(value) => value.to_string(),
         None => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_catalogue_open_preserves_files_and_allows_another_project() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let manager = ProjectManager::new();
+        let broken = dir.path().join("broken");
+        let load = |path: &Path| {
+            load_catalogue_page(path.to_str().unwrap(), &GameListQuery::default(), false)
+        };
+        assert!(load(&broken).is_err());
+        assert!(!broken.exists());
+
+        let project = manager.create("Broken", &broken)?;
+        let metadata = bermuda::database::metadata_path(&project.database_root());
+        std::fs::write(&metadata, b"invalid SQLite data")?;
+        let Err(error) = load(&broken) else {
+            panic!("corrupt catalogue opened");
+        };
+        assert!(error.contains("not a database"), "{error}");
+        assert_eq!(std::fs::read(&metadata)?, b"invalid SQLite data");
+
+        let other = manager.create("Other", dir.path().join("other"))?;
+        assert!(load(other.root()).is_ok());
+        Ok(())
     }
 }

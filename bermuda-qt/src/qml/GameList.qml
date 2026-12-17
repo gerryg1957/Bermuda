@@ -105,6 +105,7 @@ Kirigami.AbstractCard {
     property var selectedMyGame: null
     property int selectedSearchRow: -1
 
+    signal databaseLoadFailed()
     property bool databaseProjectLoaded: false
     property bool myGamesProjectLoaded: false
 
@@ -481,7 +482,7 @@ Kirigami.AbstractCard {
             if (myGames)
                 myGamesProjectLoaded = false
             else
-                databaseProjectLoaded = false
+                root.databaseLoadFailed()
         }
     }
 
@@ -766,6 +767,7 @@ Kirigami.AbstractCard {
 
         function onLoadFinished(success) {
             root.databaseProjectLoaded = success
+            if (!success) root.databaseLoadFailed()
         }
     }
 

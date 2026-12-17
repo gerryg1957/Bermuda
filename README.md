@@ -50,7 +50,12 @@ Choose a folder containing SGF files, enter a name and version for the source,
 and select **Create**. Bermuda imports the games and prepares the database for
 searching.
 
-On subsequent launches, the Games Database is opened automatically.
+On subsequent launches, Bermuda opens the Games Database automatically.
+If it cannot open the database, choose **Open another database…** or
+**Continue without database**. Neither option changes the startup default.
+
+Back up your databases, studies and original SGF files regularly. Close
+Bermuda before copying complete database folders.
 
 To add another collection or a later release of an existing collection, use:
 
