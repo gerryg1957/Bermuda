@@ -1,5 +1,6 @@
 //! Exercise the catalogue entry points against disposable projects.
 use anyhow::Result;
+use bermuda::move_audit::{Problem, audit_move_files};
 use bermuda::{
     GameRecord, Pattern, PatternRect, PatternSearcher, canonical_hash_hex, database,
     extract_main_variation, importer::ImportOutcome, index_build, parse_collection,
@@ -137,6 +138,7 @@ fn both_separator_styles_and_legacy_flat_files_remain_readable() -> Result<()> {
                 .unwrap()
                 .replace(['/', '\\'], separator);
             db.execute("UPDATE games SET move_file=?1", [stored])?;
+            assert!(audit_move_files(&root)?.findings.is_empty());
             assert_eq!(store.load(id)?, f.record);
             let game = indexer.games()?.remove(0);
             assert_eq!(&game.move_file, path);
@@ -221,6 +223,10 @@ fn symlinks_at_every_level_are_rejected_even_for_matching_contents() -> Result<(
         fs::rename(link, &outside)?;
         symlink(&outside, link)?;
         let mut store = f.project.game_store()?;
+        let audit = audit_move_files(&f.project.database_root())?;
+        assert!(
+            matches!(&audit.findings[0].problem, Problem::CorruptOrUnreadable(e) if e.contains("symlink"))
+        );
         let error = store.load(id).unwrap_err();
         assert!(format!("{error:#}").contains("symlink"));
         assert!(store.remove(id).is_err());
@@ -254,5 +260,138 @@ fn import_does_not_create_files_or_subdirectories_through_links() -> Result<()> 
     symlink(&other, f.path.ancestors().nth(2).unwrap())?;
     assert!(f.import().is_err());
     assert!(fs::read_dir(&other)?.next().is_none());
+    Ok(())
+}
+
+#[test]
+fn interrupted_staging_does_not_block_retry_or_trigger_cleanup() -> Result<()> {
+    let f = Fixture::new()?;
+    let root = f.project.database_root();
+    let dir = f.path.parent().unwrap();
+    fs::create_dir_all(dir)?;
+    let stage = dir.join(".bermuda-abcdef.moves.tmp");
+    fs::write(&stage, b"MOYO")?;
+    let audit = audit_move_files(&root)?;
+    assert_eq!(audit.games, 0);
+    assert_eq!(audit.findings.len(), 1);
+    assert!(matches!(audit.findings[0].problem, Problem::Staged));
+    assert!(!f.path.exists());
+    let id = f.import()?;
+    assert_eq!(f.project.game_store()?.load(id)?, f.record);
+    assert_eq!(fs::read(stage)?, b"MOYO");
+    assert_eq!(fs::read_dir(dir)?.count(), 2);
+    Ok(())
+}
+
+#[test]
+fn metadata_and_publication_failures_roll_back_catalogue() -> Result<()> {
+    let f = Fixture::new()?;
+    let db = database::open(&f.project.database_root())?;
+    db.execute_batch(
+        "CREATE TRIGGER stop BEFORE INSERT ON game_metadata
+        BEGIN SELECT RAISE(ABORT, 'metadata failed'); END;",
+    )?;
+    assert!(f.import().is_err());
+    assert!(!f.path.exists());
+    db.execute_batch("DROP TRIGGER stop")?;
+    fs::create_dir_all(&f.path)?;
+    assert!(f.import().is_err());
+    assert!(f.path.is_dir());
+    for table in ["games", "game_sources", "sources", "game_metadata"] {
+        assert!(!db.prepare(&format!("SELECT 1 FROM {table}"))?.exists([])?);
+    }
+    fs::remove_dir(&f.path)?;
+    f.import()?;
+    Ok(())
+}
+
+#[test]
+fn failed_commit_leaves_a_complete_reusable_file() -> Result<()> {
+    let mut f = Fixture::new()?;
+    let root = f.project.database_root();
+    let db = database::open(&root)?;
+    db.execute_batch(
+        "CREATE TABLE fault(id INTEGER REFERENCES games(id) DEFERRABLE INITIALLY DEFERRED);
+        CREATE TRIGGER fail_commit AFTER INSERT ON games
+        BEGIN INSERT INTO fault VALUES(-1); END;",
+    )?;
+    assert!(format!("{:#}", f.import().unwrap_err()).contains("committing game import"));
+    let bytes = fs::read(&f.path)?;
+    assert_eq!(bermuda::read_move_file(&f.path)?, f.record);
+    let audit = audit_move_files(&root)?;
+    assert_eq!(audit.games, 0);
+    assert_eq!(audit.findings.len(), 1);
+    assert!(matches!(audit.findings[0].problem, Problem::Unreferenced));
+    db.execute_batch("DROP TRIGGER fail_commit")?;
+    f.record.metadata.black_player = Some("Second".into());
+    f.import()?;
+    assert_eq!(fs::read(&f.path)?, bytes);
+    assert!(audit_move_files(&root)?.findings.is_empty());
+    Ok(())
+}
+
+#[test]
+fn audit_reports_damage_without_writing_or_recovering() -> Result<()> {
+    let f = Fixture::new()?;
+    let id = f.import()?;
+    let root = f.project.database_root();
+    let db_path = database::metadata_path(&root);
+    let original = fs::read(&db_path)?;
+    let bytes = fs::read(&f.path)?;
+    assert!(audit_move_files(&root)?.findings.is_empty());
+    fs::remove_file(&f.path)?;
+    let audit = audit_move_files(&root)?;
+    assert_eq!(audit.findings[0].game_id, Some(id));
+    assert!(matches!(audit.findings[0].problem, Problem::Missing));
+    assert!(!f.path.exists());
+    fs::write(&f.path, &bytes[..bytes.len() - 1])?;
+    assert!(matches!(
+        audit_move_files(&root)?.findings[0].problem,
+        Problem::CorruptOrUnreadable(_)
+    ));
+    assert_eq!(fs::read(&f.path)?, &bytes[..bytes.len() - 1]);
+    fs::write(&f.path, [bytes.as_slice(), b"extra"].concat())?;
+    assert!(matches!(
+        audit_move_files(&root)?.findings[0].problem,
+        Problem::CorruptOrUnreadable(_)
+    ));
+    write_move_file(&f.path, &game("(;SZ[19];B[dd])")?)?;
+    assert!(matches!(
+        audit_move_files(&root)?.findings[0].problem,
+        Problem::IdentityMismatch
+    ));
+    assert_eq!(fs::read(&db_path)?, original);
+    assert!(!db_path.with_extension("sqlite3-wal").exists());
+    assert!(!db_path.with_extension("sqlite3-shm").exists());
+
+    fs::write(&f.path, bytes)?;
+    let db = database::open(&root)?;
+    db.execute_batch("UPDATE games SET move_count=0")?;
+    assert!(matches!(
+        audit_move_files(&root)?.findings[0].problem,
+        Problem::DimensionsMismatch
+    ));
+    db.execute_batch("UPDATE games SET move_file='../outside.moves'")?;
+    assert!(matches!(
+        audit_move_files(&root)?.findings[0].problem,
+        Problem::InvalidReference(_)
+    ));
+    db.execute_batch(
+        "CREATE TABLE pending_game_removals(hash BLOB PRIMARY KEY, queued INTEGER);
+        INSERT INTO pending_game_removals SELECT canonical_hash,0 FROM games;
+        DELETE FROM game_metadata; DELETE FROM game_sources; DELETE FROM games;",
+    )?;
+    let wal = db_path.with_extension("sqlite3-wal");
+    let before = fs::read(&wal)?;
+    assert!(matches!(
+        audit_move_files(&root)?.findings[0].problem,
+        Problem::PendingRemoval
+    ));
+    assert_eq!(fs::read(wal)?, before);
+    assert!(f.path.exists());
+    assert!(
+        db.prepare("SELECT 1 FROM pending_game_removals")?
+            .exists([])?
+    );
     Ok(())
 }

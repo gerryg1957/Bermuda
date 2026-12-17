@@ -18,7 +18,7 @@ An open finding is not an approved change or evidence of actual data loss.
 | Protect Study Library saves | P0-02 | Accepted |
 | Recover interrupted game removal | P0-03 | Open |
 | Check managed move-file paths | P0-04 | Open |
-| Review atomic import publication | P0-05 | Open |
+| Review atomic import publication | P0-05 | Accepted |
 | Check thresholds, candidate choices, run selection and interpretation | P1-01 to P1-06, P1-13 to P1-14 | Open |
 | Review imports, catalogue identity, startup recovery, export privacy and remote matching | P1-07 to P1-12, P1-15 to P1-16 | Open |
 | Decide what each report contributes and what to retain | Parts 4–5, 15 | Open |
@@ -30,6 +30,34 @@ Keep BQI research separate. No replacement calculation or retrospective
 rescoring has been approved. The existing packaging hold remains in force.
 
 ## Latest workflow update
+
+17 December 2026 — P0-05 implemented for review. New games now finish
+their catalogue changes inside the transaction before publishing a move file.
+Under the existing writer lock, reuse a P0-04 verified file or flush and sync
+a same-directory temporary file, publish without overwriting, then sync the
+directory chain on Unix before SQLite commit. Duplicate and added-source
+imports skip publication. No schema change or startup scan is required.
+
+A process interruption can leave a staging file, or a complete unreferenced
+file if SQLite did not commit. Retry the original import to reuse a matching
+complete file. A conflicting file blocks publication. No automatic repair
+or removal of existing data was added. P0-03 recovery remains separate.
+
+With writers stopped, run `bermuda audit-moves <project>`. The read-only
+audit reports missing, corrupt, mismatched and unreferenced files, invalid
+references, staging files and pending removals. It checks both supported
+layouts and exits nonzero on findings. It bypasses migrations and recovery.
+A nonempty WAL requires temporary space for a private catalogue and WAL copy.
+Canonical identity excludes source metadata. External path replacement races
+remain possible. Sync cost and power-loss durability depend on storage.
+
+Linux verification used disposable databases. A killed 1,000-game synthetic
+import left 346 committed games with a clean audit. Retry recognised 346
+duplicates, imported 654 and audited cleanly. Regression tests cover staging,
+publication collisions, metadata and commit failures, retry, read-only
+inspection and removal recovery. 371 Rust tests passed, three real-KataGo
+tests were ignored and the unrelated OGS loopback test was excluded.
+The Qt release build and `git diff --check` passed.
 
 17 December 2026 — P0-04 implemented for review. P0-03 already derived
 deletion targets from the canonical hash, checked links and game identity,

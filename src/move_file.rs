@@ -32,10 +32,10 @@ pub enum MoveFileError {
 }
 
 pub fn write_move_file(path: impl AsRef<Path>, record: &GameRecord) -> Result<(), MoveFileError> {
-    write_record(File::create(path)?, record)
+    write_record(&File::create(path)?, record)
 }
 
-pub(crate) fn write_record(file: File, record: &GameRecord) -> Result<(), MoveFileError> {
+pub(crate) fn write_record(file: &File, record: &GameRecord) -> Result<(), MoveFileError> {
     let mut writer = BufWriter::new(file);
     writer.write_all(MAGIC)?;
     write_u16(&mut writer, VERSION)?;
@@ -78,6 +78,10 @@ pub(crate) fn write_record(file: File, record: &GameRecord) -> Result<(), MoveFi
 }
 
 pub fn read_move_file(path: impl AsRef<Path>) -> Result<GameRecord, MoveFileError> {
+    read_record(path.as_ref(), false)
+}
+
+pub(crate) fn read_record(path: &Path, require_eof: bool) -> Result<GameRecord, MoveFileError> {
     let file = File::open(path)?;
     let mut reader = BufReader::new(file);
     let mut magic = [0u8; 8];
@@ -103,7 +107,7 @@ pub fn read_move_file(path: impl AsRef<Path>) -> Result<GameRecord, MoveFileErro
     let komi_value = f32::from_le_bytes(float_bytes);
     let handicap_value = read_byte(&mut reader)?;
 
-    let mut setup = Vec::with_capacity(setup_count as usize);
+    let mut setup = Vec::with_capacity(setup_count.min(1024) as usize);
     for _ in 0..setup_count {
         let kind = read_byte(&mut reader)?;
         let colour = read_byte(&mut reader)?;
@@ -117,7 +121,7 @@ pub fn read_move_file(path: impl AsRef<Path>) -> Result<GameRecord, MoveFileErro
             _ => return Err(MoveFileError::InvalidColour(kind)),
         });
     }
-    let mut moves = Vec::with_capacity(move_count as usize);
+    let mut moves = Vec::with_capacity(move_count.min(1024) as usize);
     for _ in 0..move_count {
         let colour = parse_colour(read_byte(&mut reader)?)?;
         let point = read_u16(&mut reader)?;
@@ -127,6 +131,9 @@ pub fn read_move_file(path: impl AsRef<Path>) -> Result<GameRecord, MoveFileErro
         });
     }
 
+    if require_eof && reader.read(&mut [0])? != 0 {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "trailing move-file data").into());
+    }
     Ok(GameRecord {
         board_size,
         metadata: Metadata {
@@ -198,8 +205,12 @@ fn read_string(reader: &mut impl Read) -> Result<Option<String>, MoveFileError> 
     if len == u32::MAX {
         return Ok(None);
     }
-    let mut bytes = vec![0u8; len as usize];
-    reader.read_exact(&mut bytes)?;
+    // A damaged length must not allocate gigabytes before detecting EOF.
+    let mut bytes = Vec::with_capacity(len.min(1024) as usize);
+    reader.take(u64::from(len)).read_to_end(&mut bytes)?;
+    if bytes.len() != len as usize {
+        return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into());
+    }
     String::from_utf8(bytes)
         .map(Some)
         .map_err(|_| MoveFileError::InvalidUtf8)

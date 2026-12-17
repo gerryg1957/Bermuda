@@ -102,6 +102,9 @@ impl From<CliSortDirection> for SortDirection {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    /// Check managed move files read-only. Close the project first.
+    AuditMoves { project: PathBuf },
+
     /// Create a new Bermuda project.
     Init {
         /// Name of the project.
@@ -380,6 +383,19 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
 
     match cli.command {
+        Command::AuditMoves { project } => {
+            let root = bermuda::project::Project::new("", project).database_root();
+            let audit = bermuda::move_audit::audit_move_files(&root)?;
+            println!("Checked {} games, {} findings", audit.games, audit.findings.len());
+            for finding in &audit.findings {
+                if let Some(id) = finding.game_id {
+                    print!("Game {id} ");
+                }
+                println!("{} {:?}", finding.path.display(), finding.problem);
+            }
+            anyhow::ensure!(audit.findings.is_empty(), "Move audit found inconsistencies");
+            Ok(())
+        }
         Command::Init { name, project } => {
             let manager = ProjectManager::new();
             manager.create(name, project)?;

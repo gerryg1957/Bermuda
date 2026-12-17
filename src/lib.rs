@@ -20,6 +20,7 @@ pub mod indexer;
 pub mod katago;
 pub mod katago_worker;
 mod managed_moves;
+pub use managed_moves::audit as move_audit;
 pub mod move_file;
 pub mod occurrence_context;
 pub mod pattern;

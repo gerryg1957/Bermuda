@@ -154,7 +154,6 @@ impl Importer {
 
             None => {
                 managed_moves::ensure_unclaimed(&transaction, &relative_move_file)?;
-                managed_moves::create_or_reuse(&self.database_root, &relative_move_file, record)?;
 
                 let game_id =
                     insert_game(&transaction, &canonical_hash, record, &relative_move_file)?;
@@ -181,6 +180,12 @@ impl Importer {
 
         if let Some((side, remember)) = identity {
             crate::study_identity::attach(&transaction, game_source_id, record, side, remember)?;
+        }
+
+        // Publish last, while the catalogue writer lock still excludes removal
+        // recovery. If commit fails, leave the complete file for a checked retry.
+        if is_new_game {
+            managed_moves::create_or_reuse(&self.database_root, &relative_move_file, record)?;
         }
 
         transaction

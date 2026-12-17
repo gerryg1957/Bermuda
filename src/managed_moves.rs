@@ -4,10 +4,12 @@ use crate::{GameRecord, canonical::hash_hex, canonical_hash_hex, move_file};
 use anyhow::{Context, Result, ensure};
 use rusqlite::Connection;
 use std::{
-    fs::{self, File},
+    fs,
     io::ErrorKind,
     path::{Path, PathBuf},
 };
+
+pub mod audit;
 
 pub(crate) fn relative_path(hash: &[u8; 32]) -> PathBuf {
     let hex = hash_hex(hash);
@@ -111,6 +113,10 @@ pub(crate) fn read_if_present(root: &Path, path: &Path) -> Result<Option<GameRec
     read_checked_file(path)
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("Canonical game identity mismatch at {0}")]
+struct IdentityMismatch(PathBuf);
+
 fn read_checked_file(path: &Path) -> Result<Option<GameRecord>> {
     let Some(meta) = metadata(path)? else {
         return Ok(None);
@@ -120,13 +126,12 @@ fn read_checked_file(path: &Path) -> Result<Option<GameRecord>> {
         "Expected a regular move file at {}",
         path.display()
     );
-    let record = move_file::read_move_file(path)
+    let record = move_file::read_record(path, true)
         .with_context(|| format!("Reading managed move file {}", path.display()))?;
     let hex = canonical_hash_hex(&record).context("Checking canonical game identity")?;
     ensure!(
         path.file_stem() == Some(hex.as_ref()),
-        "Canonical game identity mismatch at {}",
-        path.display()
+        IdentityMismatch(path.to_owned())
     );
     Ok(Some(record))
 }
@@ -145,9 +150,64 @@ pub(crate) fn create_or_reuse(root: &Path, relative: &Path, record: &GameRecord)
     }
     // A pending removal or interrupted import may have left a valid file.
     // Never truncate it, even if it is a hard link.
-    if read_checked_file(&path)?.is_some() {
-        return Ok(());
+    if read_checked_file(&path)?.is_none() {
+        publish_new(&parent, &path, record)?;
     }
-    let file = File::create_new(&path).with_context(|| format!("Creating {}", path.display()))?;
-    move_file::write_record(file, record).with_context(|| format!("Writing {}", path.display()))
+    // Include ancestors on retry too. An interruption may have left a
+    // complete file whose directory entries were never synced.
+    #[cfg(unix)]
+    loop {
+        fs::File::open(&parent)?
+            .sync_all()
+            .with_context(|| format!("Syncing {}", parent.display()))?;
+        if parent == root || !parent.pop() {
+            break;
+        }
+    }
+    Ok(())
+}
+
+fn publish_new(parent: &Path, path: &Path, record: &GameRecord) -> Result<()> {
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // Match File::create_new, subject to the caller's umask.
+        builder.permissions(fs::Permissions::from_mode(0o666));
+    }
+    let staged = builder
+        .prefix(".bermuda-")
+        .suffix(".moves.tmp")
+        .tempfile_in(parent)?;
+    move_file::write_record(staged.as_file(), record)
+        .with_context(|| format!("Writing {}", path.display()))?;
+    staged.as_file().sync_all()?;
+    staged
+        .persist_noclobber(path)
+        .map_err(|failure| failure.error) // Drop our stage even if the caller retains the error.
+        .with_context(|| format!("Publishing {}", path.display()))?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn publication_cannot_replace_a_destination_created_after_preflight() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let record = crate::extract_main_variation(&crate::parse_collection(b"(;SZ[19];B[aa])")?)?;
+        let path = root
+            .path()
+            .join(relative_path(&crate::canonical_hash(&record)?));
+        let parent = path.parent().unwrap();
+        fs::create_dir_all(parent)?;
+        assert!(read_checked_file(&path)?.is_none());
+        fs::write(&path, b"keep")?;
+        let error = publish_new(parent, &path, &record).unwrap_err();
+        assert!(error.to_string().contains("Publishing"));
+        assert_eq!(fs::read(&path)?, b"keep");
+        assert_eq!(fs::read_dir(parent)?.count(), 1);
+        Ok(())
+    }
 }
