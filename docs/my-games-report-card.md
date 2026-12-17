@@ -166,3 +166,9 @@ checks covered trial visibility, cancellation, coordinate conversion, reuse and
 default game selection. Full overnight batch completion remains pending.
 New imports do not join an existing queue: finish that queue, refresh the report,
 then start Analyse pending games for newly added games.
+
+## Removing a game from My Games
+
+Live reports reflect the remaining collection. Removal preserves saved reports
+and KataGo results, including partial analysis. Reimporting the same move
+history can reuse those results. Removing a game does not reset analysis.

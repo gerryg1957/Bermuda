@@ -66,7 +66,6 @@ ApplicationWindow {
     property string lastAnalysisAction: ""
     property int removals: 0
     property int lastRemoved: -1
-    property bool lastDeleteAnalysis: false
     property int reportRefreshes: 0
     property int reloads: 0
     property int returnsHome: 0
@@ -92,7 +91,7 @@ ApplicationWindow {
     }
     QtObject {
         id: collectionManagementController
-        function removeGameFromMyGames(sourceId, deleteAnalysis) { root.removals++; root.lastRemoved = sourceId; root.lastDeleteAnalysis = deleteAnalysis; return true }
+        function removeGameFromMyGames(sourceId) { root.removals++; root.lastRemoved = sourceId; return true }
     }
     QtObject { id: personalReport; property bool batchBusy: false; function refresh() { root.reportRefreshes++ } }
     QtObject { id: gameController; property bool whole_game_busy: false }
@@ -153,9 +152,7 @@ ApplicationWindow {
     remove_prompt()
     assert window.property('opens') == 0
     assert 'Menu target — Me\n2026-12-11' in description.property('text')
-    delete_check = confirmation.findChild(QObject, 'deleteSavedAnalysisCheck')
-    assert delete_check and delete_check.property('visible') and delete_check.property('checked')
-    assert delete_check.property('text') == 'Also delete saved analysis'
+    assert confirmation.findChild(QObject, 'deleteSavedAnalysisCheck') is None
     assert confirmation.findChild(QQuickItem, 'confirmMyGameRemoval').property('text') == 'Remove'
     click(confirmation.findChild(QQuickItem, 'cancelMyGameRemoval'))
     assert not confirmation.property('visible') and window.property('removals') == 0
@@ -165,14 +162,6 @@ ApplicationWindow {
         QTest.keyClick(window, key)
         QTest.qWait(100)
         assert not confirmation.property('visible') and window.property('removals') == 0
-    remove_prompt()
-    delete_check = confirmation.findChild(QObject, 'deleteSavedAnalysisCheck')
-    delete_check.setProperty('checked', False)
-    click(confirmation.findChild(QQuickItem, 'cancelMyGameRemoval'))
-    window.setProperty('analysisStates', {'42': {'state': 'none'}})
-    remove_prompt()
-    assert not delete_check.property('visible'), 'No delete choice when there is no saved whole-game analysis'
-    click(confirmation.findChild(QQuickItem, 'cancelMyGameRemoval'))
     remove_prompt()
     QTest.keyClick(window, Qt.Key_Return); QTest.qWait(100)
     assert window.property('removals') == 0, "Return must not accidentally confirm removal"
@@ -202,6 +191,7 @@ ApplicationWindow {
     window.setProperty('analysisStates', {})
     menu()
     assert not child(0, 'analyseGameMenuAction').property('enabled'), 'Wait for status rather than assume unanalysed'
+    assert child(0, 'removeMyGameAction').property('enabled')
     click(child(0, 'openGameInStudy'))
     assert window.property('opens') == 1 and window.property('lastOpened') == 42
     window.setProperty('analysisStates', {'42': {'state': 'complete', 'completed': 265, 'total': 265}})
@@ -215,7 +205,7 @@ ApplicationWindow {
     assert QMetaObject.invokeMethod(window, 'selectOther')
     click(confirmation.findChild(QQuickItem, 'confirmMyGameRemoval'))
     assert window.property('removals') == 1 and window.property('lastRemoved') == 1001
-    assert window.property('lastDeleteAnalysis') and window.property('reportRefreshes') == 1
+    assert window.property('reportRefreshes') == 1
     assert window.property('reloads') == 1 and window.property('returnsHome') == 1
     board = window.findChild(QObject, 'boardPane').property('selectedGame').toVariant()
     assert board['gameId'] == 999 and board['fromMyGames'], 'Unrelated open Study must stay intact'

@@ -161,8 +161,7 @@ mod ffi {
 
         #[qinvokable]
         #[cxx_name = "removeGameFromMyGames"]
-        fn remove_game_from_my_games(self: Pin<&mut BermudaApp>, game_source_id: i64,
-            delete_analysis: bool) -> bool;
+        fn remove_game_from_my_games(self: Pin<&mut BermudaApp>, game_source_id: i64) -> bool;
 
         #[qinvokable]
         #[cxx_name = "newPosition"]
@@ -1632,8 +1631,7 @@ impl ffi::BermudaApp {
         true
     }
 
-    fn remove_game_from_my_games(mut self: Pin<&mut Self>, game_source_id: i64,
-        delete_analysis: bool) -> bool {
+    fn remove_game_from_my_games(mut self: Pin<&mut Self>, game_source_id: i64) -> bool {
         self.as_mut().set_error_message(QString::default());
 
         let result = (|| -> Result<(), String> {
@@ -1643,12 +1641,7 @@ impl ffi::BermudaApp {
                 .open(&root)
                 .map_err(|error| format!("opening My Games at {}: {error}", root.display()))?;
 
-            let analysis_path = if delete_analysis {
-                Some(katago_working_directory().map_err(|error| error.to_string())?
-                    .join("game-analysis.sqlite3"))
-            } else { None };
-            bermuda::personal_game_removal::remove(
-                &project, game_source_id, analysis_path.as_deref(), delete_analysis)
+            bermuda::personal_game_removal::remove(&project, game_source_id)
                 .map_err(|error| format!("removing game from My Games: {error}"))
         })();
 

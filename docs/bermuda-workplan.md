@@ -14,7 +14,8 @@ An open finding is not an approved change or evidence of actual data loss.
 
 | Proposed review order | Assessment references | Status |
 | --- | --- | --- |
-| Protect shared analysis, study saves, removal and import integrity | P0-01 to P0-05 | Open |
+| Keep saved analysis when removing games | P0-01 | Accepted |
+| Protect study saves, removal and import integrity | P0-02 to P0-05 | Open |
 | Check thresholds, candidate choices, run selection and interpretation | P1-01 to P1-06, P1-13 to P1-14 | Open |
 | Review imports, catalogue identity, startup recovery, export privacy and remote matching | P1-07 to P1-12, P1-15 to P1-16 | Open |
 | Decide what each report contributes and what to retain | Parts 4–5, 15 | Open |
@@ -46,18 +47,12 @@ settings and explicit start remain in the Report Card; a saved paused queue is
 preserved and Resume remains separate. Regression coverage checks successive
 imports and games older than the recent-game limit.
 
-16 December 2026: My Games removal can also delete saved whole-game KataGo
-analysis. The confirmation offers this only when saved positions exist and
-checks it by default. Deletion matches complete position history across every
-analysis setting and keeps runs shared by another retained game; focused
-position analysis, saved studies, annotations and original SGFs remain intact.
-Removing a game drops its matching job from a paused batch when no retained
-game depends on that history; active analysis prevents removal. The report and
-catalogue status refresh afterwards.
-Disposable regressions cover shared-source retention, deletion and fresh
-analysis after reimport, preserved analysis when unchecked, and paused-queue
-recovery. The offscreen Qt test needs PySide6, which is unavailable in this
-build environment.
+17 December 2026 — P0-01 accepted. Removing a My Games entry must never
+delete saved analysis. Identical histories can be used by other projects
+and studies. Removal no longer takes an analysis database path or deletion
+flag. Preserve active-analysis guards and paused queue handling. Verify
+removal of the last source and retrieval on reimport using disposable data.
+Recovery after partial removal failures remains open under P0-03.
 
 9 December 2026 close-out: Gerry accepted the analysis workflow and UI polish,
 including catalogue density, decision columns, graph marker labels and concise

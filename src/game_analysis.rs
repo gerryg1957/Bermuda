@@ -342,46 +342,6 @@ pub struct AnalysisCoverage {
 }
 
 impl AnalysisStore {
-    /// Delete every saved whole-game run for one exact history, unless another
-    /// retained game has the same analysis input. Focused position studies are
-    /// deliberately left alone.
-    pub fn delete_unshared_whole_game_runs(
-        path: &Path,
-        target: &crate::katago::AnalysisPosition,
-        retained: &[crate::katago::AnalysisPosition],
-    ) -> Result<bool> {
-        let same_history = |a: &crate::katago::AnalysisPosition, b: &crate::katago::AnalysisPosition| {
-            a.board_size == b.board_size && a.initial_player == b.initial_player
-                && a.initial_stones == b.initial_stones && a.moves == b.moves
-        };
-        if retained.iter().any(|position| same_history(target, position)) {
-            return Ok(false);
-        }
-        if !path.is_file() { return Ok(true); }
-        let mut store = Self::open(path)?;
-        let mut query = store.db.prepare("SELECT id,header FROM analysis_runs")?;
-        let rows = query.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        drop(query);
-        let ids = rows.into_iter().filter_map(|(id, header)| {
-            let run: GameAnalysis = serde_json::from_str(&header).ok()?;
-            let request = &run.request;
-            (run.focus_turn.is_none() && request.board_size == target.board_size
-                && request.initial_player == target.initial_player
-                && request.initial_stones == target.initial_stones && request.moves == target.moves)
-                .then_some(id)
-        }).collect::<Vec<_>>();
-        let transaction = store.db.transaction()?;
-        for id in ids {
-            transaction.execute("DELETE FROM analysis_candidates WHERE run_id=?1", [&id])?;
-            transaction.execute("DELETE FROM analysis_position_inbox WHERE run_id=?1", [&id])?;
-            transaction.execute("DELETE FROM analysis_positions WHERE run_id=?1", [&id])?;
-            transaction.execute("DELETE FROM analysis_runs WHERE id=?1", [&id])?;
-        }
-        transaction.commit()?;
-        Ok(true)
-    }
-
     pub fn coverage(path: &Path, positions: &[crate::katago::AnalysisPosition]) -> Result<Vec<Option<AnalysisCoverage>>> {
         if !path.is_file() { return Ok(vec![None; positions.len()]); }
         let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
@@ -802,42 +762,6 @@ pub(crate) mod tests {
     }
     fn result(turn: u32, score: f64) -> AnalysisResult {
         AnalysisResult { id: "test".into(), turn_number: turn, current_player: if turn % 2 == 0 { Colour::Black } else { Colour::White }, score_lead: score, win_rate: 0.5, visits: 10, candidates: vec![], is_during_search: false, warnings: vec![] }
-    }
-    #[test]
-    fn removal_deletes_all_unshared_whole_game_settings_but_keeps_shared_and_focused_runs() -> Result<()> {
-        let temp = tempfile::tempdir()?;
-        let (_, request) = fixture(temp.path());
-        let path = temp.path().join("analysis.sqlite3");
-        let mut ids = Vec::new();
-        for (komi, visits) in [(6.5, 10), (7.5, 20)] {
-            let mut variant = request.clone();
-            variant.komi = komi;
-            variant.max_visits = visits;
-            let run = prepare_with_provenance(variant, "Game".into(), Provenance::default())?;
-            let store = AnalysisStore::open(&path)?;
-            let mut run = store.restore(run)?;
-            store.save_position(&run, &result(0, 1.0))?;
-            run.results.push(result(0, 1.0));
-            ids.push(run.run_id);
-        }
-        let focused = prepare_with_provenance(request.clone(), "Focused".into(), Provenance::default())?;
-        let focused_id = digest(&serde_json::to_vec(&("position", &focused.run_id, 1_u32))?);
-        let mut focused = focused;
-        focused.run_id = focused_id.clone();
-        focused.focus_turn = Some(1);
-        AnalysisStore::open(&path)?.restore(focused)?;
-        let target = crate::katago::AnalysisPosition {
-            board_size: request.board_size, initial_stones: request.initial_stones.clone(),
-            initial_player: request.initial_player, moves: request.moves.clone(),
-            current_player: Colour::Black,
-        };
-        assert!(!AnalysisStore::delete_unshared_whole_game_runs(&path, &target, &[target.clone()])?);
-        for id in &ids { AnalysisStore::open(&path)?.load(id)?; }
-        assert!(AnalysisStore::delete_unshared_whole_game_runs(&path, &target, &[])?);
-        let store = AnalysisStore::open(&path)?;
-        for id in ids { assert!(store.load(&id).is_err()); }
-        assert!(store.load(&focused_id).is_ok());
-        Ok(())
     }
     fn pass_candidate() -> crate::katago::AnalysisCandidate {
         crate::katago::AnalysisCandidate { vertex: AnalysisVertex::Pass, visits: 1,

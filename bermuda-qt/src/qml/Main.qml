@@ -3924,15 +3924,7 @@ menuBar: MenuBar {
         if (game === null || game.gameSourceId === undefined
                 || game.gameSourceId < 0)
             return
-        const coverage = gameList.analysisStates[String(game.gameId)]
-        if (coverage === undefined && !gameList.analysisStatusError.length) {
-            gameList.refreshAnalysisStatus()
-            return
-        }
-        game = Object.assign({}, game, {hasSavedAnalysis: coverage === undefined
-            ? true : coverage.completed > 0 || coverage.state === "partial" || coverage.state === "complete"})
         removeMyGameDialog.gameToRemove = game
-        removeAnalysisCheck.checked = game.hasSavedAnalysis === true
         removeMyGameDialog.open()
     }
 
@@ -3949,8 +3941,7 @@ menuBar: MenuBar {
                 || game.gameSourceId < 0)
             return false
 
-        if (collectionManagementController.removeGameFromMyGames(
-                    game.gameSourceId, removeAnalysisCheck.checked)) {
+        if (collectionManagementController.removeGameFromMyGames(game.gameSourceId)) {
             // Preserve any open Study copy, but stop offering removal twice.
             boardPane.selectedGame = root.removedGameReference(
                 boardPane.selectedGame, game.gameSourceId)
@@ -4058,17 +4049,10 @@ menuBar: MenuBar {
                     return players + (date ? "\n" + date : "")
                 }
             }
-            CheckBox {
-                id: removeAnalysisCheck
-                objectName: "deleteSavedAnalysisCheck"
-                visible: removeMyGameDialog.gameToRemove
-                    && removeMyGameDialog.gameToRemove.hasSavedAnalysis === true
-                text: qsTr("Also delete saved analysis")
-            }
             Label {
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
-                text: qsTr("Shared analysis is kept when another My Games game depends on it. Saved studies, annotations and original SGF files are kept.")
+                text: qsTr("Saved analysis, studies, annotations and original SGF files are kept.")
             }
         }
     }
@@ -4717,8 +4701,6 @@ menuBar: MenuBar {
                 && !gameList.searchResultsSelected
                 && !gameList.analysisBusy
                 && gameList.selectedMyGame !== null
-                && (gameList.analysisStates[String(gameList.selectedMyGame.gameId)] !== undefined
-                    || gameList.analysisStatusError.length > 0)
                 && gameList.selectedMyGame.gameSourceId >= 0
 
             onRemoveSelectedMyGameRequested: {

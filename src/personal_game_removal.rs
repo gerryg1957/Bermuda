@@ -1,11 +1,10 @@
-//! Removal of one My Games occurrence and any exclusively dependent analysis.
-use std::path::Path;
+//! Removing a catalogue occurrence never discards saved analysis.
 
 use anyhow::{Context, Result};
 
-use crate::{analysis_position_from_states, game_analysis::AnalysisStore, personal_batch, project::Project};
+use crate::{analysis_position_from_states, personal_batch, project::Project};
 
-pub fn remove(project: &Project, game_source_id: i64, analysis_path: Option<&Path>, delete_analysis: bool) -> Result<()> {
+pub fn remove(project: &Project, game_source_id: i64) -> Result<()> {
     let mut games = project.game_store()?;
     let game_id = games.game_id_for_source(game_source_id)?;
     let states = games.positions(game_id).context("reading game before removal")?;
@@ -27,10 +26,6 @@ pub fn remove(project: &Project, game_source_id: i64, analysis_path: Option<&Pat
     // A saved paused batch is a separate durable owner of future work. Keep
     // its job when another retained game still depends on the same history.
     if !shared { personal_batch::remove_game(project, &target)?; }
-    if delete_analysis {
-        let analysis_path = analysis_path.context("analysis storage path is unavailable")?;
-        AnalysisStore::delete_unshared_whole_game_runs(analysis_path, &target, &retained)?;
-    }
     Ok(())
 }
 
@@ -42,7 +37,7 @@ mod tests {
         personal_report, AnalysisRequest};
 
     #[test]
-    fn shared_history_is_kept_then_confirmed_deletion_allows_fresh_reimport() -> Result<()> {
+    fn removing_both_sources_preserves_analysis_for_reimport() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let project = ProjectManager::new().create("Personal", temp.path().join("project"))?;
         let sgf = "(;SZ[19]PB[me]PW[other]DT[2026-12-16];B[aa];W[bb])";
@@ -83,24 +78,26 @@ mod tests {
         run.results.push(result);
         drop(store);
 
-        remove(&project, sources[0], Some(&analysis_path), true)?;
+        remove(&project, sources[0])?;
         assert!(AnalysisStore::open(&analysis_path)?.load(&run.run_id)?.results.len() == 1);
-        remove(&project, sources[1], Some(&analysis_path), true)?;
-        assert!(AnalysisStore::open(&analysis_path)?.load(&run.run_id).is_err());
+        remove(&project, sources[1])?;
+        assert!(project.game_store()?.game_ids()?.is_empty());
+        assert_eq!(AnalysisStore::open(&analysis_path)?.load(&run.run_id)?.results.len(), 1);
 
         project.importer()?.import_record("Local", "1", "again", &record)?;
         let catalogue = GameCatalogue::open_project(&project)?;
         let game = catalogue.list(&GameListQuery::default())?.remove(0);
         let states = GameStore::open_project(&project)?.positions(game.game_id)?;
         let position = analysis_position_from_states(&states, states.len() - 1)?;
-        assert!(AnalysisStore::open(&analysis_path)?.latest_for_position(&position, None)?.is_none());
+        let restored = AnalysisStore::open(&analysis_path)?.latest_for_position(&position, None)?.unwrap();
+        assert_eq!(restored.run_id, run.run_id);
         let report = personal_report::build(&project, &analysis_path)?;
-        assert_eq!(report["pending"].as_array().unwrap().len(), 1);
+        assert_eq!(report["partial"], 1);
         Ok(())
     }
 
     #[test]
-    fn unchecked_removal_preserves_partial_analysis() -> Result<()> {
+    fn removal_preserves_partial_analysis() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let project = ProjectManager::new().create("Personal", temp.path().join("project"))?;
         let record = crate::extract_main_variation(&crate::parse_collection(b"(;SZ[19]PB[A]PW[B];B[aa])")?)?;
@@ -126,7 +123,7 @@ mod tests {
         store.save_position(&saved, &result)?;
         saved.results.push(result);
         drop(store);
-        remove(&project, source, None, false)?;
+        remove(&project, source)?;
         assert_eq!(AnalysisStore::open(&analysis_path)?.load(&saved.run_id)?.results.len(), 1);
         Ok(())
     }
