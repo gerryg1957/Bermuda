@@ -27,12 +27,16 @@ const EVENT_ROLE: i32 = GAME_ID_ROLE + 7;
 const KOMI_ROLE: i32 = GAME_ID_ROLE + 8;
 const HANDICAP_ROLE: i32 = GAME_ID_ROLE + 9;
 const GAME_SOURCE_ID_ROLE: i32 = GAME_ID_ROLE + 10;
+const PAIRED_ROLE: i32 = GAME_ID_ROLE + 12;
+const REMOVAL_KEY_ROLE: i32 = GAME_ID_ROLE + 13;
 const WINNER_ROLE: i32 = GAME_ID_ROLE + 11;
 
 #[derive(Clone, Debug, Default)]
 struct GameListRow {
     game_id: i64,
     game_source_id: i64,
+    paired: bool,
+    removal_key: String,
     black_player: String,
     white_player: String,
     black_rank: String,
@@ -418,6 +422,8 @@ impl ffi::GameListModel {
             EVENT_ROLE => QVariant::from(&QString::from(&row.event)),
             KOMI_ROLE => QVariant::from(&QString::from(&row.komi)),
             HANDICAP_ROLE => QVariant::from(&QString::from(&row.handicap)),
+            PAIRED_ROLE => QVariant::from(&row.paired),
+            REMOVAL_KEY_ROLE => QVariant::from(&QString::from(&row.removal_key)),
             GAME_SOURCE_ID_ROLE => QVariant::from(&row.game_source_id),
             _ => QVariant::default(),
         }
@@ -437,6 +443,8 @@ impl ffi::GameListModel {
         roles.insert(EVENT_ROLE, QByteArray::from("event"));
         roles.insert(KOMI_ROLE, QByteArray::from("komi"));
         roles.insert(HANDICAP_ROLE, QByteArray::from("handicap"));
+        roles.insert(PAIRED_ROLE, QByteArray::from("pairedSources"));
+        roles.insert(REMOVAL_KEY_ROLE, QByteArray::from("removalKey"));
         roles.insert(GAME_SOURCE_ID_ROLE, QByteArray::from("gameSourceId"));
 
         roles
@@ -841,6 +849,8 @@ fn load_catalogue_page(
                         .map(|game| GameListRow {
                             game_id: game.game_id,
                             game_source_id: game.game_source_id,
+                            paired: game.paired,
+                            removal_key: game.removal_key,
                             matching_count: game.matching_count,
                             winner: match game.winner {
                                 Some(PlayerColour::Black) => "black",
@@ -866,6 +876,8 @@ fn load_catalogue_page(
                         .map(|game| GameListRow {
                             game_id: game.game_id,
                             game_source_id: -1,
+                            paired: false,
+                            removal_key: String::new(),
                             matching_count: 0,
                             winner: String::new(),
                             black_player: optional_text(&game.black_player_display),

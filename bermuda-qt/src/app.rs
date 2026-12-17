@@ -165,7 +165,7 @@ mod ffi {
 
         #[qinvokable]
         #[cxx_name = "removeGameFromMyGames"]
-        fn remove_game_from_my_games(self: Pin<&mut BermudaApp>, game_source_id: i64) -> bool;
+        fn remove_game_from_my_games(self: Pin<&mut BermudaApp>, game_source_id: i64, removal_key: &QString) -> bool;
 
         #[qinvokable]
         #[cxx_name = "newPosition"]
@@ -1649,7 +1649,7 @@ impl ffi::BermudaApp {
         true
     }
 
-    fn remove_game_from_my_games(mut self: Pin<&mut Self>, game_source_id: i64) -> bool {
+    fn remove_game_from_my_games(mut self: Pin<&mut Self>, game_source_id: i64, removal_key: &QString) -> bool {
         self.as_mut().set_error_message(QString::default());
 
         use bermuda::game_store::RemovalOutcome;
@@ -1660,7 +1660,7 @@ impl ffi::BermudaApp {
                 .open(&root)
                 .map_err(|error| format!("opening My Games at {}: {error}", root.display()))?;
 
-            bermuda::personal_game_removal::remove(&project, game_source_id)
+            project.game_store().and_then(|mut store| store.remove_personal_entry(game_source_id, removal_key.to_string()))
                 .map_err(|error| format!("Removing game from My Games: {error:#}"))
         })();
 

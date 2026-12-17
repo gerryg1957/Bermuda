@@ -122,8 +122,10 @@ pub enum PersonalResultFilter {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct GameOccurrenceRow {
-    /// Number of matching source occurrences before pagination.
+    /// Number of matching My Games entries before pagination.
     pub matching_count: i64,
+    pub paired: bool,
+    pub removal_key: String,
     pub winner: Option<PlayerColour>,
     pub game_source_id: i64,
     pub game_id: i64,
@@ -695,11 +697,9 @@ ORDER BY {order_by}
         .context("reading game-list rows")
 }
 
-/// Lists source occurrences rather than canonical games.
-///
-/// This is appropriate for personal game history, where two separately
-/// played games remain two occurrences even when their canonical move
-/// sequence is identical.
+pub(crate) const PERSONAL_ENTRIES: &str = include_str!("personal_entries.sql");
+
+/// My Games keeps separate occurrences except for confirmed cross-source pairs.
 pub fn list_game_occurrences(
     connection: &Connection,
     query: &GameListQuery,
@@ -711,7 +711,7 @@ pub fn list_game_occurrences(
      * tie-breaker. Multiple occurrences can share that id, so add the
      * source id as the final deterministic tie-breaker.
      */
-    order_by.push_str(", game_sources.id ASC");
+    order_by.push_str(", selected_metadata.id ASC");
 
     let player_condition = player_condition(query.colour, "?3", query.partial_names);
     let matchup_condition = matchup_condition(query.colour, "?3", "?4", query.partial_names);
@@ -756,8 +756,9 @@ pub fn list_game_occurrences(
 
     let sql = format!(
         r#"
+        {PERSONAL_ENTRIES}
         SELECT
-            game_sources.id,
+            selected_metadata.id,
             games.id,
 
             selected_metadata.black_player,
@@ -782,15 +783,12 @@ pub fn list_game_occurrences(
             selected_metadata.black_rank,
             selected_metadata.white_rank,
             {outcome},
-            COUNT(*) OVER ()
+            COUNT(*) OVER (),
+            selected_metadata.remote_id IS NOT NULL,
+            selected_metadata.removal_key
 
-        FROM game_sources
-
-        JOIN games
-            ON games.id = game_sources.game_id
-
-        LEFT JOIN game_metadata AS selected_metadata
-            ON selected_metadata.game_source_id = game_sources.id
+        FROM entries AS selected_metadata
+        JOIN games ON games.id = selected_metadata.game_id
 
         LEFT JOIN players AS black_identity
             ON black_identity.id = selected_metadata.black_player_id
@@ -856,6 +854,8 @@ pub fn list_game_occurrences(
             |row| {
                 Ok(GameOccurrenceRow {
                     matching_count: row.get(15)?,
+                    paired: row.get(16)?,
+                    removal_key: row.get(17)?,
                     winner: match row.get::<_, String>(14)?.as_str() {
                         "B" => Some(PlayerColour::Black),
                         "W" => Some(PlayerColour::White),
@@ -1434,6 +1434,100 @@ VALUES (
 "#,
         )?;
         Ok(connection)
+    }
+
+    #[test]
+    fn personal_pairs_combine_metadata_before_filtering_and_paging() -> Result<()> {
+        let db = populated_test_connection()?;
+        db.execute_batch(
+            "DELETE FROM game_metadata;
+             DELETE FROM game_sources;
+             DELETE FROM games;
+             INSERT INTO sources(id,name,version) VALUES
+                (3,'Imported personal games','1'),(4,'OGS','1');
+             CREATE TABLE personal_player(id INTEGER PRIMARY KEY, player_id INTEGER);
+             INSERT INTO personal_player VALUES (1,10);",
+        )?;
+        // Synthetic histories and names, with the reported dates, colours and lengths.
+        for (id, moves, day, black, white, result) in [
+            (37, 222, "2026-11-08", "Alpha", "Beta", "B+R"),
+            (55, 238, "2026-11-15", "Beta", "Alpha", "W+R"),
+            (104, 261, "2026-12-07", "Alpha", "Gamma", "W+2.5"),
+        ] {
+            db.execute(
+                "INSERT INTO games(id,canonical_hash,board_size,move_count,move_file)
+                 VALUES (?1,cast(?1 AS blob),19,?2,?1)",
+                (id, moves),
+            )?;
+            db.execute(
+                "INSERT INTO game_sources(id,game_id,source_id,original_path)
+                 VALUES (?1,?1,3,?1),(?1+1000,?1,4,?1)",
+                [id],
+            )?;
+            db.execute(
+                "INSERT INTO game_metadata(game_source_id,played_date,played_date_sort,
+                    black_player,white_player,black_rank,result,black_player_id,white_player_id,event)
+                 VALUES (?1,?2,?2,?3,?4,'5k',?5,NULL,NULL,NULL),
+                        (?1+1000,?2,?2,?3,?4,NULL,NULL,?6,?7,'Online')",
+                params![id, day, black, white, result,
+                    (black == "Alpha").then_some(10), (white == "Alpha").then_some(10)],
+            )?;
+        }
+        let mut query = GameListQuery::default();
+        let rows = list_game_occurrences(&db, &query)?;
+        assert_eq!(rows.len(), 3);
+        assert!(rows.iter().all(|r| r.paired && r.matching_count == 3));
+        assert_eq!(rows[0].game_id, 104);
+        assert_eq!(rows[0].black_rank.as_deref(), Some("5k"));
+        assert_eq!(rows[0].black_player_display.as_deref(), Some("Preferred Alpha"));
+        query.event = Some("Online".into());
+        query.player = Some("Alpha".into());
+        query.personal_result = PersonalResultFilter::Win;
+        query.limit = 1;
+        for (offset, id) in [(0, 55), (1, 37)] {
+            query.offset = offset;
+            let page = list_game_occurrences(&db, &query)?;
+            assert_eq!(page.len(), 1);
+            assert_eq!((page[0].game_id, page[0].matching_count), (id, 2));
+        }
+        query.offset = 0;
+        query.personal_result = PersonalResultFilter::Loss;
+        let loss = list_game_occurrences(&db, &query)?;
+        assert_eq!((loss[0].game_id, loss[0].matching_count), (104, 1));
+        query.personal_result = PersonalResultFilter::Unknown;
+        assert!(list_game_occurrences(&db, &query)?.is_empty());
+        db.execute("UPDATE game_metadata SET result='0' WHERE game_source_id=104", [])?;
+        query.personal_result = PersonalResultFilter::Draw;
+        assert_eq!(list_game_occurrences(&db, &query)?[0].matching_count, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn ambiguous_occurrences_stay_separate_despite_identical_history() -> Result<()> {
+        let db = populated_test_connection()?;
+        db.execute_batch(
+            "UPDATE sources SET name='Imported personal games', version='1' WHERE id=1;
+             UPDATE sources SET name='OGS', version='1' WHERE id=2;
+             UPDATE game_metadata SET played_date='2026-04-15' WHERE game_source_id=1;",
+        )?;
+        let query = GameListQuery::default();
+        assert_eq!(list_game_occurrences(&db, &query)?.len(), 2);
+        for change in [
+            "played_date='2026-04-16'", "played_date=NULL", "black_player='Other'",
+            "black_player='Beta', white_player='Alpha'", "white_player=''",
+            "black_player_id=20", "white_player_id=10", "result='W+R'", "event='Different'",
+        ] {
+            db.execute_batch("SAVEPOINT fixture")?;
+            db.execute(&format!("UPDATE game_metadata SET {change} WHERE game_source_id=1"), [])?;
+            assert_eq!(list_game_occurrences(&db, &query)?.len(), 3, "{change}");
+            db.execute_batch("ROLLBACK TO fixture; RELEASE fixture")?;
+        }
+        db.execute("UPDATE game_sources SET source_id=2 WHERE id=1", [])?;
+        assert_eq!(list_game_occurrences(&db, &query)?.len(), 3);
+        db.execute("UPDATE game_sources SET source_id=1 WHERE id=1", [])?;
+        db.execute("INSERT INTO game_sources(game_id,source_id,original_path) VALUES (1,2,'another')", [])?;
+        assert_eq!(list_game_occurrences(&db, &query)?.len(), 4);
+        Ok(())
     }
 
     #[test]

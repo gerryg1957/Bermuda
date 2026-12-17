@@ -8,6 +8,11 @@ ID. Undated games come last. Duplicate imports count once. Games with neither
 colour mapped to Me, or both colours mapped to Me across their sources, are
 excluded and counted separately.
 
+A personal import and its OGS copy contribute at most one game. The report
+uses canonical IDs throughout, so even distinct plays with identical canonical
+histories can count once where [My Games](my-games-names.md) shows separate
+rows. Report metadata still comes from the canonical catalogue selection.
+
 Coverage shows complete, partial and awaiting-analysis counts. The newest
 non-empty whole-game run for each exact history is used: a newer partial run
 takes precedence over an older complete run. Focused position analysis does not

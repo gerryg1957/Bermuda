@@ -14,6 +14,7 @@ pub enum RemovalOutcome {
 
 enum Target {
     Source(i64),
+    Personal(i64, String),
     Game(i64),
 }
 
@@ -26,6 +27,11 @@ impl GameStore {
     /// Explicit whole-game removal, including all source occurrences.
     pub fn remove(&mut self, game_id: i64) -> Result<RemovalOutcome> {
         self.remove_entry(Target::Game(game_id))
+    }
+
+    /// Revalidate the exact displayed entry while holding the writer lock.
+    pub fn remove_personal_entry(&mut self, source_id: i64, key: String) -> Result<RemovalOutcome> {
+        self.remove_entry(Target::Personal(source_id, key))
     }
 
     fn remove_entry(&mut self, target: Target) -> Result<RemovalOutcome> {
@@ -44,7 +50,18 @@ impl GameStore {
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let game_id = match target {
-            Target::Source(id) => {
+            Target::Source(id) | Target::Personal(id, _) => {
+                let paired_id: Option<i64> = if let Target::Personal(_, key) = target {
+                    let sql = format!(
+                        "{} SELECT remote_id FROM entries WHERE id=?1 AND removal_key=?2",
+                        crate::game_list::PERSONAL_ENTRIES
+                    );
+                    tx.query_row(&sql, (id, key), |row| row.get(0))
+                        .optional()?
+                        .context("My Games changed. Reload and review the entry before removing it.")?
+                } else {
+                    None
+                };
                 let game_id: i64 = tx
                     .query_row("SELECT game_id FROM game_sources WHERE id=?1", [id], |r| {
                         r.get(0)
@@ -52,7 +69,8 @@ impl GameStore {
                     .optional()?
                     .with_context(|| format!("game source {id} does not exist"))?;
                 ensure!(
-                    tx.execute("DELETE FROM game_sources WHERE id=?1", [id])? == 1,
+                    tx.execute("DELETE FROM game_sources WHERE id IN (?1, ?2)", (id, paired_id))?
+                        == 1 + usize::from(paired_id.is_some()),
                     "game source {id} disappeared during removal"
                 );
                 if tx

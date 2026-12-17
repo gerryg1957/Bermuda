@@ -37,6 +37,27 @@ The professional database remains separate. Its existing Player Names editor
 keeps its current behaviour and does not show Me controls. This increment does
 not rewrite names displayed in an already-open external SGF or saved study.
 
+## When a personal import also comes from OGS
+
+My Games shows one row when a canonical game has exactly two sources, one
+**Imported personal games** and one **OGS** (both version 1), and both give
+the same two distinct, nonblank names by colour and the same stored calendar
+date. Linked identities must agree. Conflicting results, ranks, events, komi
+or handicaps keep the entries separate. The comparison uses the stored date,
+which older imports may have expanded from a year or month to its first day.
+
+Either source can fill missing details, including a link to Me. Search,
+result filters, counts, sorting and paging use the combined row. Both source
+records and their name mappings remain available. Identical moves alone,
+two OGS games, missing dates and groups with more than two sources do not
+qualify.
+
+**Remove from My Games** says when it will remove both catalogue entries.
+Cancel to keep both. A separate row removes only its own occurrence. If the
+source set for the row changes before confirmation, reload and review it.
+Original files, downloaded SGFs and saved analysis are kept. You can
+deliberately import the game again.
+
 ## Finding games by result
 
 In My Games, bold type marks the winner’s name, including **Me**. Ranks

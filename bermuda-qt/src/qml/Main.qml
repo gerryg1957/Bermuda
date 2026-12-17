@@ -3973,7 +3973,7 @@ menuBar: MenuBar {
                 || game.gameSourceId < 0)
             return false
 
-        const removed = collectionManagementController.removeGameFromMyGames(game.gameSourceId)
+        const removed = collectionManagementController.removeGameFromMyGames(game.gameSourceId, game.removalKey)
         const message = collectionManagementController.error_message
         if (removed) {
             // Preserve any open Study copy, but stop offering removal twice.
@@ -4080,7 +4080,10 @@ menuBar: MenuBar {
                     if (game === null) return ""
                     const players = qsTr("%1 — %2").arg(game.black).arg(game.white)
                     const date = game.gameDate || ""
-                    return players + (date ? "\n" + date : "")
+                    const scope = game.pairedSources
+                        ? qsTr("This removes both catalogue entries for this game (personal import and OGS). The OGS download is kept.")
+                        : qsTr("This removes only the selected catalogue entry.")
+                    return players + (date ? "\n" + date : "") + "\n" + scope
                 }
             }
             Label {

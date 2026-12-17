@@ -696,11 +696,49 @@ mod tests {
         assert_eq!(settings.account, account());
         assert_eq!(settings.since, "2026-12-01");
         // A deliberately removed game can be imported again; history cannot block deletion.
-        p.game_store()?.remove(id)?;
+        let query = crate::game_list::GameListQuery::default();
+        let entries = p.catalogue()?.list_occurrences(&query)?;
+        assert_eq!(entries.len(), 1);
+        let entry = &entries[0];
+        assert!(entry.paired);
+        let (evidence, total, identified) = crate::personal_report::saved_evidence(&p, &analysis, &[], 0)?;
+        assert_eq!((evidence.len(), total, identified), (1, 1, 1));
+
+        // A changed pair must not turn confirmation into a different deletion.
+        db.execute("UPDATE game_metadata SET result='B+R' WHERE game_source_id=?1", [entry.game_source_id])?;
+        assert!(p.game_store()?.remove_personal_entry(entry.game_source_id, entry.removal_key.clone()).is_err());
+        assert_eq!(p.catalogue()?.list_occurrences(&query)?.len(), 2);
+        db.execute("UPDATE game_metadata SET result='W+2.5' WHERE game_source_id=?1", [entry.game_source_id])?;
+        p.game_store()?.remove_personal_entry(entry.game_source_id, entry.removal_key.clone())?;
+        assert!(p.catalogue()?.list_occurrences(&query)?.is_empty());
         let original: Vec<u8> = db.query_row(
             "SELECT sgf FROM retained_ogs_downloads WHERE remote_id=11", [], |r| r.get(0))?;
         assert_eq!(original, SGF);
         assert_eq!(run(&p, &mut fake(&[11]))?.added, 1);
+        let file = t.path().join("manual.sgf");
+        std::fs::write(&file, SGF)?;
+        let summary = crate::personal_import::import_files(
+            &p, &[file.clone()], &AtomicBool::new(false), |_| {},
+        )?;
+        assert_eq!(summary.existing, 1);
+        assert_eq!(std::fs::read(file)?, SGF);
+        let entries = p.catalogue()?.list_occurrences(&query)?;
+        assert_eq!(entries.len(), 1);
+        assert!(entries[0].paired);
+        assert_eq!(store.load(&saved.run_id)?.results.len(), 1);
+
+        // A conflicting source remains independently removable.
+        let local = entries[0].game_source_id;
+        db.execute("UPDATE game_metadata SET played_date=NULL WHERE game_source_id=?1", [local])?;
+        let separate = p.catalogue()?.list_occurrences(&query)?;
+        assert_eq!(separate.len(), 2);
+        let single = separate.iter().find(|e| e.game_source_id == local).unwrap();
+        assert!(!single.paired);
+        p.game_store()?.remove_personal_entry(local, single.removal_key.clone())?;
+        let remaining = p.catalogue()?.list_occurrences(&query)?;
+        assert_eq!(remaining.len(), 1);
+        assert_ne!(remaining[0].game_source_id, local);
+        assert_eq!(std::fs::read(t.path().join("manual.sgf"))?, SGF);
         Ok(())
     }
 

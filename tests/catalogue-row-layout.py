@@ -19,7 +19,7 @@ source = Path(sys.argv[1]).read_text() if len(sys.argv) > 1 else (base / 'bermud
 start = source.rfind('delegate: ItemDelegate {', 0, source.index('id: rowDelegate'))
 end = source.index('            Kirigami.PlaceholderMessage {', start)
 row = source[start:end].strip().removeprefix('delegate: ')
-values = dict(winner='"white"', index='0', gameId='42', gameSourceId='1', blackRank='"7k+"', whiteRank='"7k+"', blackPlayer='"gerryg"', whitePlayer='"pdn16836"', playedDate='"2026-12-09"', result='"W+28.5"', event='"Internet Go Server game"', komi='"0.5"')
+values = dict(winner='"white"', index='0', gameId='42', gameSourceId='1', pairedSources='false', removalKey='"key"', blackRank='"7k+"', whiteRank='"7k+"', blackPlayer='"gerryg"', whitePlayer='"pdn16836"', playedDate='"2026-12-09"', result='"W+28.5"', event='"Internet Go Server game"', komi='"0.5"')
 for name, value in values.items():
     row = re.sub(r'required property (\w+) ' + name + r'\b', r'property \1 ' + name + ': ' + value, row)
 row = row.replace('id: rowDelegate', 'id: rowDelegate; objectName: "catalogueRow"', 1)

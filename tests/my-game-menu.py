@@ -94,7 +94,7 @@ ApplicationWindow {
     QtObject {
         id: collectionManagementController
         property string error_message: root.removalWarning
-        function removeGameFromMyGames(sourceId) { root.removals++; root.lastRemoved = sourceId; return true }
+        function removeGameFromMyGames(sourceId, key) { if (key !== "pair") return false; root.removals++; root.lastRemoved = sourceId; return true }
     }
     QtObject { id: personalReport; property bool batchBusy: false; function refresh() { root.reportRefreshes++ } }
     QtObject { id: gameController; property bool whole_game_busy: false }
@@ -107,8 +107,8 @@ ApplicationWindow {
     ListView {
         id: gameView; width: parent.width; height: parent.height; contentWidth: width
         model: ListModel {
-            ListElement { gameId: 42; gameSourceId: 1001; blackRank: "7k"; whiteRank: "6k"; blackPlayer: "Menu target"; whitePlayer: "Me"; playedDate: "2026-12-11"; winner: "white"; result: "W+36.5"; event: "Fixture"; komi: "0.5" }
-            ListElement { gameId: 84; gameSourceId: 1002; blackRank: "7k"; whiteRank: "6k"; blackPlayer: "Other game"; whitePlayer: "Me"; playedDate: "2026-12-10"; winner: "black"; result: "B+3.5"; event: "Fixture"; komi: "0.5" }
+            ListElement { gameId: 42; gameSourceId: 1001; pairedSources: true; removalKey: "pair"; blackRank: "7k"; whiteRank: "6k"; blackPlayer: "Menu target"; whitePlayer: "Me"; playedDate: "2026-12-11"; winner: "white"; result: "W+36.5"; event: "Fixture"; komi: "0.5" }
+            ListElement { gameId: 84; gameSourceId: 1002; pairedSources: false; removalKey: "single"; blackRank: "7k"; whiteRank: "6k"; blackPlayer: "Other game"; whitePlayer: "Me"; playedDate: "2026-12-10"; winner: "black"; result: "B+3.5"; event: "Fixture"; komi: "0.5" }
         }
         ROW
     }
@@ -155,6 +155,7 @@ ApplicationWindow {
     remove_prompt()
     assert window.property('opens') == 0
     assert 'Menu target — Me\n2026-12-11' in description.property('text')
+    assert 'both catalogue entries' in description.property('text')
     assert confirmation.findChild(QObject, 'deleteSavedAnalysisCheck') is None
     assert confirmation.findChild(QQuickItem, 'confirmMyGameRemoval').property('text') == 'Remove'
     click(confirmation.findChild(QQuickItem, 'cancelMyGameRemoval'))

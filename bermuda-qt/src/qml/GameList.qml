@@ -2496,6 +2496,8 @@ Kirigami.AbstractCard {
                 required property int index
                 required property var gameId
                 required property var gameSourceId
+                required property bool pairedSources
+                required property string removalKey
                 required property string blackRank
                 required property string whiteRank
                 required property string blackPlayer
@@ -2549,6 +2551,8 @@ Kirigami.AbstractCard {
                     return {
                         gameId: gameId,
                         gameSourceId: gameSourceId,
+                        pairedSources: pairedSources,
+                        removalKey: removalKey,
                         black: blackPlayer,
                         blackRank: blackRank, whiteRank: whiteRank,
                         white: whitePlayer,

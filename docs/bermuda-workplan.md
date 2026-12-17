@@ -31,6 +31,11 @@ rescoring has been approved. The existing packaging hold remains in force.
 
 ## Latest workflow update
 
+17 December 2026 — My Games cross-source copies implemented for review.
+The [repeated-import follow-up](#repeated-imports-in-my-games) records the
+scope and evidence. The catalogue now groups confirmed pairs before all
+filters, counts, sorting and paging. The assessment remains unchanged.
+
 17 December 2026 — My Games tester requests implemented for review.
 The catalogue highlights the winning name while keeping ranks in regular
 type. A result dropdown filters source occurrences before paging and
@@ -904,16 +909,27 @@ harvesting” are open ideas, not agreed features.
 
 These activities do not need their own major stage.
 
-### TODO: repeated imports in My Games (awaiting reproduction)
+### Repeated imports in My Games
 
-A game downloaded again at a different time reportedly appeared twice in
-My Games, apparently sharing saved analysis. A repeat attempt did not reproduce
-this. The import route and cause are unknown.
+17 December 2026 — The reported 135 entries for 132 canonical games included
+three manual/OGS pairs with matching histories, players by colour and dates.
+The earlier report of a repeated download alone remains unconfirmed. Preserve
+separate occurrences for uncertain matches. See [My Games](my-games-names.md)
+for the compatibility rule and removal behaviour.
 
-If it recurs, retain both rows and the available SGFs. Record the import routes
-and what Bermuda reported. Compare source locators, canonical IDs and analysis
-references read-only before proposing a fix. Identical moves alone are not
-enough to establish that two records represent the same played game.
+The catalogue projection leaves provenance intact. Confirmed removal rechecks
+the displayed source set and removes both members atomically, using existing
+last-source recovery and OGS retention. P1-08 remains open for individual OGS
+removal while another source survives. Report Card already counts canonical
+games once. Changing its unit for distinct plays sharing a history would
+affect selections and saved reports and needs separate review.
+
+Verification used disposable fixtures only. 78 focused tests passed, including
+the three reported patterns, conflicts, result filters, pagination, Report
+Card counts, removal, OGS retention and reimport with saved analysis. Both
+removal prompts passed a Qt 6 offscreen check. The release desktop build
+and git diff --check passed. The sandbox blocked the OGS localhost HTTP test.
+PySide6 was unavailable for the full menu and layout scripts.
 
 ### Planned: consolidate local files and installation paths
 
