@@ -206,7 +206,7 @@ impl Importer {
     }
 }
 
-fn move_file_path(canonical_hex: &str) -> PathBuf {
+pub(crate) fn move_file_path(canonical_hex: &str) -> PathBuf {
     debug_assert!(canonical_hex.len() >= 4);
 
     PathBuf::from("games")

@@ -1652,7 +1652,8 @@ impl ffi::BermudaApp {
     fn remove_game_from_my_games(mut self: Pin<&mut Self>, game_source_id: i64) -> bool {
         self.as_mut().set_error_message(QString::default());
 
-        let result = (|| -> Result<(), String> {
+        use bermuda::game_store::RemovalOutcome;
+        let result = (|| -> Result<RemovalOutcome, String> {
             let root = personal_project_root()?;
 
             let project = ProjectManager::new()
@@ -1660,13 +1661,18 @@ impl ffi::BermudaApp {
                 .map_err(|error| format!("opening My Games at {}: {error}", root.display()))?;
 
             bermuda::personal_game_removal::remove(&project, game_source_id)
-                .map_err(|error| format!("removing game from My Games: {error}"))
+                .map_err(|error| format!("Removing game from My Games: {error:#}"))
         })();
 
         match result {
-            Ok(()) => {
+            Ok(outcome) => {
                 self.as_mut().rust_mut().loaded_document = None;
                 self.as_mut().reset_position_display();
+                if let RemovalOutcome::CleanupPending(error) = outcome {
+                    self.as_mut().set_error_message(QString::from(format!(
+                        "The entry was removed. Cleanup will retry when My Games reloads. {error:#}"
+                    )));
+                }
                 true
             }
 

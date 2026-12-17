@@ -16,7 +16,8 @@ An open finding is not an approved change or evidence of actual data loss.
 | --- | --- | --- |
 | Keep saved analysis when removing games | P0-01 | Accepted |
 | Protect Study Library saves | P0-02 | Accepted |
-| Protect removal and import integrity | P0-03 to P0-05 | Open |
+| Recover interrupted game removal | P0-03 | Open |
+| Review managed paths and import publication | P0-04 and P0-05 | Open |
 | Check thresholds, candidate choices, run selection and interpretation | P1-01 to P1-06, P1-13 to P1-14 | Open |
 | Review imports, catalogue identity, startup recovery, export privacy and remote matching | P1-07 to P1-12, P1-15 to P1-16 | Open |
 | Decide what each report contributes and what to retain | Parts 4–5, 15 | Open |
@@ -28,6 +29,46 @@ Keep BQI research separate. No replacement calculation or retrospective
 rescoring has been approved. The existing packaging hold remains in force.
 
 ## Latest workflow update
+
+17 December 2026 — P0-03 implemented for review. The previous My Games
+removal committed before pruning the paused queue and replayed every retained
+game. One unreadable game could interrupt cleanup. P0-01 remains in force.
+Removal never opens the analysis store. Original SGF files, studies and
+historical reports stay in place. The last source used to cascade-delete
+downloaded OGS SGFs. The removal transaction now retains the original bytes
+and remote identifiers in `retained_ogs_downloads` while allowing refetch.
+There is no new archive UI. P1-08 remains open for OGS receipts when another
+source survives.
+
+Removing one of several occurrences retains the game, indexes, move file and
+queue. For the last occurrence, check the managed file and paused manifest
+before commit. Record the canonical hash and whether queue work is needed in
+`pending_game_removals` in the same transaction as catalogue deletion. Retry
+by hash under the catalogue write lock. Skip a reimported game, prune matching
+whole-game jobs, adjust the checkpoint, then remove the verified file. A file
+already absent during recovery is safe. Clear the record only after success.
+
+The desktop distinguishes cancellation before commit from a removed entry
+with cleanup pending. My Games reload, queue load and further removals retry
+cleanup. A persistent error leaves the catalogue browsable but blocks queue
+resume and further removals until resolved. Older unrecorded failures cannot
+be reconstructed automatically. This assumes the existing active-analysis
+guards. Concurrent analysis in another application instance is untested.
+
+P0-04 overlaps because deferred deletion must derive its path from the hash,
+reject symlinks and check file identity. Races with external path replacement
+remain open. P0-05 overlaps because an importer can reuse a path. Recovery
+rechecks ownership under the writer lock. Import publication and an audit of
+existing files remain separate work.
+
+Verification used disposable Linux projects and simulated catalogue and queue
+errors, missing and replaced files, interruption before and after unlink,
+repeated recovery, reimport and retained analysis. The library suite passed
+341 tests with one existing ignored test and the sandbox-blocked OGS loopback
+test excluded. Qt 6 offscreen checks of the removal dialogs with a fake
+controller passed. PySide6 was unavailable for the full menu script. The
+release desktop build and git diff --check passed. Actual power loss and
+interactive desktop testing remain unverified.
 
 17 December 2026 — P0-02 accepted. The proposed implementation protects the
 previous SGF during explicit saves and automatic saves of comments, annotations,
@@ -72,7 +113,7 @@ delete saved analysis. Identical histories can be used by other projects
 and studies. Removal no longer takes an analysis database path or deletion
 flag. Preserve active-analysis guards and paused queue handling. Verify
 removal of the last source and retrieval on reimport using disposable data.
-Recovery after partial removal failures remains open under P0-03.
+See the P0-03 update above for recovery after partial removal failures.
 
 9 December 2026 close-out: Gerry accepted the analysis workflow and UI polish,
 including catalogue density, decision columns, graph marker labels and concise

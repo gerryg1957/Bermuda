@@ -13,17 +13,26 @@ pub struct Batch {
     pub completed: usize,
 }
 
+fn queue_path(project: &Project) -> std::path::PathBuf {
+    project.cache_path().join("personal-analysis-queue.sqlite3")
+}
+
 fn connection(project: &Project) -> Result<Connection> {
     std::fs::create_dir_all(project.cache_path())?;
-    let db = Connection::open(project.cache_path().join("personal-analysis-queue.sqlite3"))?;
+    let db = Connection::open(queue_path(project))?;
     db.execute_batch("PRAGMA synchronous=FULL;
         CREATE TABLE IF NOT EXISTS queue (id INTEGER PRIMARY KEY CHECK(id=1), manifest TEXT NOT NULL);")?;
     Ok(db)
 }
 
 pub fn load(project: &Project) -> Result<Option<Batch>> {
-    if !project.cache_path().join("personal-analysis-queue.sqlite3").is_file() { return Ok(None); }
-    let text: Option<String> = connection(project)?.query_row("SELECT manifest FROM queue WHERE id=1", [], |r| r.get(0)).optional()?;
+    project.game_store()?.recover_removals().context("A previous removal needs cleanup before resuming analysis")?;
+    if !queue_path(project).try_exists()? { return Ok(None); }
+    read_batch(&connection(project)?)
+}
+
+fn read_batch(db: &Connection) -> Result<Option<Batch>> {
+    let text: Option<String> = db.query_row("SELECT manifest FROM queue WHERE id=1", [], |r| r.get(0)).optional()?;
     let batch: Option<Batch> = text.map(|s| serde_json::from_str(&s)).transpose()?;
     if let Some(batch) = &batch { ensure!(batch.completed <= batch.jobs.len(), "Invalid queue checkpoint"); }
     Ok(batch)
@@ -43,25 +52,46 @@ pub fn clear(project: &Project) -> Result<()> {
 /// This also applies when analysis is being preserved: a paused queue must not
 /// later analyse a game that is no longer in My games.
 pub fn remove_game(project: &Project, position: &crate::katago::AnalysisPosition) -> Result<()> {
-    let Some(mut batch) = load(project)? else { return Ok(()); };
-    let matches = |job: &GameAnalysis| job.focus_turn.is_none()
+    edit_queue(project, true, |job| Ok(job.focus_turn.is_none()
         && job.request.board_size == position.board_size
         && job.request.initial_player == position.initial_player
         && job.request.initial_stones == position.initial_stones
-        && job.request.moves == position.moves;
+        && job.request.moves == position.moves)).map(|_| ())
+}
+
+/// Use the request itself so older paused manifests without provenance work too.
+pub(crate) fn prune_game(project: &Project, hash: &[u8; 32], apply: bool) -> Result<bool> {
+    edit_queue(project, apply, |job| Ok(job.focus_turn.is_none()
+        && crate::canonical_hash_for_analysis(&job.request)? == *hash))
+}
+
+fn edit_queue(project: &Project, apply: bool, matches: impl Fn(&GameAnalysis) -> Result<bool>) -> Result<bool> {
+    if !queue_path(project).try_exists()? { return Ok(false); }
+    let mut db = connection(project)?;
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let Some(mut batch) = read_batch(&tx)? else { return Ok(false); };
+    let old_len = batch.jobs.len();
     let old_completed = batch.completed;
     let mut completed = 0;
     let mut jobs = Vec::with_capacity(batch.jobs.len());
     for (index, job) in batch.jobs.into_iter().enumerate() {
-        if !matches(&job) {
+        if !matches(&job)? {
             if index < old_completed { completed += 1; }
             jobs.push(job);
         }
     }
-    if jobs.len() == old_completed && completed == old_completed { return Ok(()); }
+    if jobs.len() == old_len { return Ok(false); }
+    if !apply { return Ok(true); }
     batch.jobs = jobs;
     batch.completed = completed;
-    if batch.jobs.is_empty() { clear(project) } else { save(project, &batch) }
+    let changed = if batch.jobs.is_empty() {
+        tx.execute("DELETE FROM queue WHERE id=1", [])?
+    } else {
+        tx.execute("UPDATE queue SET manifest=?1 WHERE id=1", [serde_json::to_string(&batch)?])?
+    };
+    ensure!(changed == 1, "Paused queue was not updated");
+    tx.commit()?;
+    Ok(true)
 }
 
 pub fn summary(project: &Project) -> Result<Value> {
@@ -149,6 +179,11 @@ pub fn run(project: &Project, mut batch: Batch, analysis: &Path, config: &KataGo
     stop: &AtomicBool, mut progress: impl FnMut(usize, usize, &GameAnalysis) -> bool,
     mut waiting: impl FnMut(usize, usize, &str)) -> Result<Batch> {
     if batch.completed == batch.jobs.len() { return Ok(batch); }
+    // A caller can hold a paused batch across a removal. Never run it or
+    // checkpoint it over the corrected manifest.
+    ensure!(load(project)?.is_some_and(|current| current.completed == batch.completed
+        && current.jobs.iter().map(|job| &job.run_id).eq(batch.jobs.iter().map(|job| &job.run_id))),
+        "The saved queue changed. Reload it before resuming analysis");
     let remote = config.remote_name().is_some();
     if !remote {
         let first = &batch.jobs[batch.completed];
@@ -222,6 +257,9 @@ mod tests {
         assert_eq!(saved.jobs.len(), 1);
         assert_eq!(saved.completed, 0);
         assert_ne!(saved.jobs[0].request.moves, target.moves);
+        let error = run(&project, batch, &analysis, &config, &AtomicBool::new(true),
+            |_, _, _| true, |_, _, _| {}).err().context("stale batch should fail")?;
+        assert!(error.to_string().contains("saved queue changed"));
         Ok(())
     }
 

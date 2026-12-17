@@ -65,6 +65,8 @@ ApplicationWindow {
     property int lastOpened: -1
     property string lastAnalysisAction: ""
     property int removals: 0
+    property string removalWarning: ""
+    property string dialogTitle: ""
     property int lastRemoved: -1
     property int reportRefreshes: 0
     property int reloads: 0
@@ -91,11 +93,12 @@ ApplicationWindow {
     }
     QtObject {
         id: collectionManagementController
+        property string error_message: root.removalWarning
         function removeGameFromMyGames(sourceId) { root.removals++; root.lastRemoved = sourceId; return true }
     }
     QtObject { id: personalReport; property bool batchBusy: false; function refresh() { root.reportRefreshes++ } }
     QtObject { id: gameController; property bool whole_game_busy: false }
-    QtObject { id: removalErrorDialog; property string message: ""; function open() {} }
+    QtObject { id: removalErrorDialog; property string message: ""; property string title: ""; function open() { root.dialogTitle = title } }
     function gameSelected(game) { opens++; lastOpened = game.gameId }
     function analysisRequested(game, action) { lastAnalysisAction = action; lastOpened = game.gameId }
     function refreshAnalysisStatus() {}
@@ -209,6 +212,14 @@ ApplicationWindow {
     assert window.property('reloads') == 1 and window.property('returnsHome') == 1
     board = window.findChild(QObject, 'boardPane').property('selectedGame').toVariant()
     assert board['gameId'] == 999 and board['fromMyGames'], 'Unrelated open Study must stay intact'
+    assert window.property('dialogTitle') == ''
+    # A committed removal with outstanding work refreshes the UI and warns.
+    window.setProperty('removalWarning', 'Queue update pending')
+    menu()
+    click(child(0, 'removeMyGameAction'))
+    click(confirmation.findChild(QQuickItem, 'confirmMyGameRemoval'))
+    assert window.property('dialogTitle') == 'Game removed — cleanup pending'
+    assert window.property('reloads') == 2 and window.property('returnsHome') == 2
     # Management stays visible but removal is unavailable during analysis.
     window.setProperty('analysisBusy', True)
     menu()

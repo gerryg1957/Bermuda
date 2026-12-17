@@ -653,7 +653,14 @@ impl ffi::GameListModel {
                 let count: i64 = connection
                     .query_row("SELECT COUNT(*) FROM games", [], |r| r.get(0))
                     .map_err(|e| e.to_string())?;
-                Ok((rows, project.name().to_owned(), count))
+                // A cleanup failure must not prevent browsing the surviving games.
+                let mut warning = String::new();
+                if occurrence_mode {
+                    if let Err(error) = project.game_store().and_then(|mut store| store.recover_removals()) {
+                        warning = format!("Could not finish cleanup for a previous removal. {error:#}");
+                    }
+                }
+                Ok((rows, project.name().to_owned(), count, warning))
             });
 
             let _ = qt_thread.queue(move |mut model| {
@@ -662,7 +669,7 @@ impl ffi::GameListModel {
                 }
 
                 match result {
-                    Ok((rows, name, count)) => {
+                    Ok((rows, name, count, warning)) => {
                         model.as_mut().set_database_name(QString::from(name));
                         model.as_mut().set_database_game_count(count);
                         let has_more = page_limit > 0 && rows.len() == page_limit as usize;
@@ -672,7 +679,7 @@ impl ffi::GameListModel {
                         model.as_mut().end_reset_model();
 
                         model.as_mut().set_has_more(has_more);
-                        model.as_mut().set_error_message(QString::default());
+                        model.as_mut().set_error_message(QString::from(warning));
                         model.as_mut().set_loading(false);
                         model.as_mut().load_finished(true);
                     }

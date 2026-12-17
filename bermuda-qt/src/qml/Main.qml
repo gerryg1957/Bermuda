@@ -3966,12 +3966,16 @@ menuBar: MenuBar {
     }
 
     function removeSelectedMyGame() {
+        if (gameController.whole_game_busy || personalReport.batchBusy)
+            return false
         const game = removeMyGameDialog.gameToRemove
         if (game === null || game.gameSourceId === undefined
                 || game.gameSourceId < 0)
             return false
 
-        if (collectionManagementController.removeGameFromMyGames(game.gameSourceId)) {
+        const removed = collectionManagementController.removeGameFromMyGames(game.gameSourceId)
+        const message = collectionManagementController.error_message
+        if (removed) {
             // Preserve any open Study copy, but stop offering removal twice.
             boardPane.selectedGame = root.removedGameReference(
                 boardPane.selectedGame, game.gameSourceId)
@@ -3979,32 +3983,32 @@ menuBar: MenuBar {
                 root.parkedWorkspaceUi.selectedGame = root.removedGameReference(
                     root.parkedWorkspaceUi.selectedGame, game.gameSourceId)
             }
-            gameList.reloadMyGamesProject()
-            personalReport.refresh()
             root.showBrowserTab(1)
-            return true
         }
-
-        removalErrorDialog.message = collectionManagementController.error_message
         gameList.reloadMyGamesProject()
         personalReport.refresh()
-        removalErrorDialog.open()
-        return false
+        if (message.length > 0) {
+            removalErrorDialog.title = removed ? qsTr("Game removed — cleanup pending")
+                                               : qsTr("Could not remove game")
+            removalErrorDialog.message = message
+            removalErrorDialog.open()
+        }
+        return removed
     }
 
     Dialog {
         leftPadding: 16
         rightPadding: 16
         id: removalErrorDialog
+        width: Math.min(root.width - 32, 480)
         property string message: ""
-        title: qsTr("Could not remove game")
         modal: true
         anchors.centerIn: parent
         standardButtons: Dialog.Ok
         contentItem: Label {
-            width: 360
+            textFormat: Text.PlainText
             text: removalErrorDialog.message
-            wrapMode: Text.WordWrap
+            wrapMode: Text.Wrap
         }
     }
 

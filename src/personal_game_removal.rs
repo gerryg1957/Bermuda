@@ -1,37 +1,16 @@
 //! Removing a catalogue occurrence never discards saved analysis.
 
-use anyhow::{Context, Result};
+use anyhow::Result;
+use crate::{game_store::RemovalOutcome, project::Project};
 
-use crate::{analysis_position_from_states, personal_batch, project::Project};
-
-pub fn remove(project: &Project, game_source_id: i64) -> Result<()> {
-    let mut games = project.game_store()?;
-    let game_id = games.game_id_for_source(game_source_id)?;
-    let states = games.positions(game_id).context("reading game before removal")?;
-    let target = analysis_position_from_states(&states, states.len().saturating_sub(1))?;
-    games.remove_source(game_source_id)?;
-
-    let retained = games.game_ids()?.into_iter().map(|id| {
-        let states = games.positions(id)?;
-        analysis_position_from_states(&states, states.len().saturating_sub(1))
-    }).collect::<Result<Vec<_>>>()?;
-    drop(games);
-
-    let shared = retained.iter().any(|position| {
-        position.board_size == target.board_size
-            && position.initial_player == target.initial_player
-            && position.initial_stones == target.initial_stones
-            && position.moves == target.moves
-    });
-    // A saved paused batch is a separate durable owner of future work. Keep
-    // its job when another retained game still depends on the same history.
-    if !shared { personal_batch::remove_game(project, &target)?; }
-    Ok(())
+pub fn remove(project: &Project, game_source_id: i64) -> Result<RemovalOutcome> {
+    project.game_store()?.remove_source(game_source_id)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::analysis_position_from_states;
     use crate::{game_analysis::{AnalysisStore, Provenance}, game_catalogue::GameCatalogue,
         game_list::GameListQuery, game_store::GameStore, project_manager::ProjectManager,
         personal_report, AnalysisRequest};

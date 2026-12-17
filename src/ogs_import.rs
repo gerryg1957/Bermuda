@@ -58,6 +58,28 @@ fn state(project: &Project) -> Result<Connection> {
     Ok(db)
 }
 
+/// The live import receipt cascades with its game so deliberate refetch works.
+/// Keep the original download independently, including any different revisions.
+pub(crate) fn preserve_downloads(tx: &rusqlite::Transaction<'_>, game_id: i64) -> Result<()> {
+    if !tx.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='ogs_imported_games'")?.exists([])?
+        || !tx.prepare("SELECT 1 FROM ogs_imported_games WHERE game_id=?1")?.exists([game_id])? {
+        return Ok(());
+    }
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS retained_ogs_downloads (
+         account_id INTEGER NOT NULL, remote_id INTEGER NOT NULL,
+         ended TEXT NOT NULL, sgf BLOB NOT NULL,
+         PRIMARY KEY(account_id,remote_id,ended,sgf)) WITHOUT ROWID;"
+    )?;
+    tx.execute(
+        "INSERT INTO retained_ogs_downloads(account_id,remote_id,ended,sgf)
+         SELECT account_id,remote_id,ended,sgf FROM ogs_imported_games WHERE game_id=?1
+         ON CONFLICT(account_id,remote_id,ended,sgf) DO NOTHING",
+        [game_id],
+    )?;
+    Ok(())
+}
+
 pub fn load_settings(project: &Project) -> Result<Option<Settings>> {
     Ok(state(project)?
         .query_row(
@@ -675,6 +697,9 @@ mod tests {
         assert_eq!(settings.since, "2026-12-01");
         // A deliberately removed game can be imported again; history cannot block deletion.
         p.game_store()?.remove(id)?;
+        let original: Vec<u8> = db.query_row(
+            "SELECT sgf FROM retained_ogs_downloads WHERE remote_id=11", [], |r| r.get(0))?;
+        assert_eq!(original, SGF);
         assert_eq!(run(&p, &mut fake(&[11]))?.added, 1);
         Ok(())
     }
