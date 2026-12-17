@@ -2,7 +2,28 @@
 
 **Status:** Canonical project-wide work plan.
 
-**Last updated:** 16 December 2026.
+**Last updated:** 17 December 2026.
+
+## 17 December 2026 — Consolidation review
+
+The [technical assessment](bermuda-assessment-2026-12-17.md) records a static
+review of commit `865a6c0`. Keep it as a historical reference. Record decisions
+here with the finding ID or section, date, rationale and verification evidence.
+Use **Open**, **Accepted**, **Deferred**, **Declined** or **Verified**.
+An open finding is not an approved change or evidence of actual data loss.
+
+| Proposed review order | Assessment references | Status |
+| --- | --- | --- |
+| Protect shared analysis, study saves, removal and import integrity | P0-01 to P0-05 | Open |
+| Check thresholds, candidate choices, run selection and interpretation | P1-01 to P1-06, P1-13 to P1-14 | Open |
+| Review imports, catalogue identity, startup recovery, export privacy and remote matching | P1-07 to P1-12, P1-15 to P1-16 | Open |
+| Decide what each report contributes and what to retain | Parts 4–5, 15 | Open |
+| Review pattern search, joseki, studies, engine workflows and usability | Parts 7–9 | Open |
+| Review test gaps, maintenance and obsolete experiments | Parts 12–15 | Open |
+| Check platform support and upgrade readiness | Part 10 | Open |
+
+Keep BQI research separate. No replacement calculation or retrospective
+rescoring has been approved. The existing packaging hold remains in force.
 
 ## Latest workflow update
 
