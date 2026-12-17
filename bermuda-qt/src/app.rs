@@ -96,6 +96,10 @@ mod ffi {
         #[cxx_name = "studyLibraryPath"]
         fn study_library_path(self: &BermudaApp) -> QString;
 
+        #[qsignal]
+        #[cxx_name = "studySyncWarning"]
+        fn study_sync_warning(self: Pin<&mut BermudaApp>, message: QString);
+
         #[qinvokable]
         #[cxx_name = "saveStudyToLibrary"]
         fn save_study_to_library(self: Pin<&mut BermudaApp>) -> bool;
@@ -474,6 +478,9 @@ struct StudyDocumentState {
     metadata: StudyDocumentMetadata,
     collection: Option<Collection>,
     library_path: Option<PathBuf>,
+    // Disk state belongs to the document, never to undo/redo history.
+    revision: Option<bermuda::study_file::Revision>,
+    sync_warning: Option<String>,
     history: StudyEditHistory,
 }
 
@@ -483,6 +490,8 @@ impl StudyDocumentState {
             metadata: StudyDocumentMetadata::new(origin),
             collection: None,
             library_path: None,
+            revision: None,
+            sync_warning: None,
             history: StudyEditHistory::default(),
         }
     }
@@ -1198,6 +1207,14 @@ impl ffi::BermudaApp {
         }
     }
 
+    fn report_study_sync_warning(mut self: Pin<&mut Self>) {
+        let warning = self.as_mut().rust_mut().loaded_document.as_mut()
+            .and_then(|document| document.study.sync_warning.take());
+        if let Some(message) = warning {
+            self.as_mut().study_sync_warning(QString::from(message));
+        }
+    }
+
     fn save_study_to_library(mut self: Pin<&mut Self>) -> bool {
         self.as_mut().set_error_message(QString::default());
         let result = (|| -> Result<LoadedDocument, String> {
@@ -1210,6 +1227,7 @@ impl ffi::BermudaApp {
         match result {
             Ok(document) => {
                 self.as_mut().rust_mut().loaded_document = Some(document);
+                self.as_mut().report_study_sync_warning();
                 true
             }
             Err(error) => {
@@ -2146,6 +2164,7 @@ impl ffi::BermudaApp {
 
         match result {
             Ok(()) => {
+                self.as_mut().report_study_sync_warning();
                 let (can_undo, can_redo) = self
                     .as_ref()
                     .rust()
@@ -3574,6 +3593,8 @@ impl ffi::BermudaApp {
     }
 
     fn show_cached_position(mut self: Pin<&mut Self>, move_number: i32) -> bool {
+        // Tree edits, history and saved engine continuations all refresh here.
+        self.as_mut().report_study_sync_warning();
         self.as_mut().set_error_message(QString::default());
 
         let result: Result<(LoadedPosition, String, i32, String), String> = (|| {
@@ -3972,6 +3993,7 @@ fn activate_study_tree_node(document: &mut LoadedDocument, node_id: usize) -> Re
 fn study_document_state_from_collection(
     collection: &Collection,
     path: &Path,
+    bytes: &[u8],
 ) -> Result<StudyDocumentState, String> {
     let metadata = StudyDocumentMetadata::from_collection(collection).map_err(|error| {
         format!(
@@ -3992,6 +4014,8 @@ fn study_document_state_from_collection(
             Ok(StudyDocumentState {
                 metadata,
                 collection: Some(collection.clone()),
+                revision: library_path.as_ref().map(|_| bermuda::study_file::Revision::of(bytes)),
+                sync_warning: None,
                 library_path,
                 history: StudyEditHistory::default(),
             })
@@ -4003,6 +4027,8 @@ fn study_document_state_from_collection(
             }),
             collection: Some(collection.clone()),
             library_path: None,
+            revision: None,
+            sync_warning: None,
             history: StudyEditHistory::default(),
         }),
     }
@@ -4094,6 +4120,7 @@ fn delete_study_library_document_in_root(
         .map_err(|error| format!("deleting Study document {}: {error}", target.display()))?;
     for document in matching {
         document.study.library_path = None;
+        document.study.revision = None;
     }
     Ok(())
 }
@@ -4480,6 +4507,10 @@ fn saved_study_copy(document: &LoadedDocument) -> Result<LoadedDocument, String>
 }
 
 fn persist_study_document(document: &mut LoadedDocument) -> Result<(), String> {
+    save_study_document(document).map_err(|error| format!("Study not saved: {error}"))
+}
+
+fn save_study_document(document: &mut LoadedDocument) -> Result<(), String> {
     let mut collection = study_collection(document)?;
 
     document
@@ -4497,14 +4528,13 @@ fn persist_study_document(document: &mut LoadedDocument) -> Result<(), String> {
         None => new_study_library_path()?,
     };
 
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|error| format!("creating {}: {error}", parent.display()))?;
-    }
+    let saved = bermuda::study_file::save(&path, document.study.revision, sgf.as_bytes())
+        .map_err(|error| format!("{}: {error:#}", path.display()))?;
 
-    fs::write(&path, sgf)
-        .map_err(|error| format!("writing Study document {}: {error}", path.display()))?;
-
+    document.study.revision = Some(saved.revision);
+    document.study.sync_warning = saved.sync_warning.map(|error| format!(
+        "Saved {}, but could not confirm durability after replacement: {error}", path.display()
+    ));
     document.study.collection = Some(collection);
     document.study.library_path = Some(path.clone());
 
@@ -5528,7 +5558,7 @@ fn load_sgf_document(sgf_path: &str) -> Result<LoadedDocument, String> {
     let collection =
         parse_collection(&bytes).map_err(|error| format!("parsing {}: {error}", path.display()))?;
 
-    let study = study_document_state_from_collection(&collection, path)?;
+    let study = study_document_state_from_collection(&collection, path, &bytes)?;
     let original_sgf_path = match &study.metadata.origin {
         StudyOrigin::ExternalSgf { path } => Some(path.clone()),
         StudyOrigin::Detached { .. } if study.library_path.is_none() =>
@@ -5590,6 +5620,7 @@ fn load_joseki_study_document(sgf_path: &str, node_id: &str) -> Result<LoadedDoc
     document.description = description.clone();
     document.study.metadata = StudyDocumentMetadata::new(StudyOrigin::Detached { description });
     document.study.library_path = None;
+    document.study.revision = None;
 
     Ok(document)
 }
@@ -6444,6 +6475,45 @@ mod played_game_record_tests {
 
 
     #[test]
+    fn study_autosave_preserves_metadata_and_rolls_back_a_stale_edit() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("source.sgf");
+        let original = "(;SZ[19];B[dd]C[note](;W[pp])(;W[qq]C[variation]))";
+        fs::write(&source, original).unwrap();
+        let mut document = load_sgf_document(source.to_str().unwrap()).unwrap();
+        let destination = temp.path().join("study.sgf");
+        document.study.library_path = Some(destination.clone());
+        persist_study_document(&mut document).unwrap();
+        let mut stale = document.clone();
+
+        update_study_annotation(&mut document, 0, 2, 2, "triangle", "").unwrap();
+        update_study_comment(&mut document, 1, 1, "edited note").unwrap();
+        let saved = fs::read(&destination).unwrap();
+        let collection = parse_collection(&saved).unwrap();
+        assert_eq!(collection.trees[0].sequence[1].first("C"), Some("edited note"));
+        assert_eq!(collection.trees[0].variations[1].sequence[0].first("C"), Some("variation"));
+        assert_eq!(StudyDocumentMetadata::from_collection(&collection).unwrap().unwrap(),
+            document.study.metadata);
+        assert_eq!(document.study.metadata.annotations.len(), 1);
+
+        // Undo and redo must use the latest disk revision, not the revision
+        // that was current when the history entry was originally recorded.
+        let (position, node) = step_study_history(&mut document, 1, 1, true).unwrap();
+        let undone = parse_collection(&fs::read(&destination).unwrap()).unwrap();
+        assert_eq!(undone.trees[0].sequence[1].first("C"), Some("note"));
+        step_study_history(&mut document, position, node, false).unwrap();
+        assert_eq!(fs::read(&destination).unwrap(), saved);
+
+        let error = update_study_annotation(&mut stale, 0, 3, 3, "circle", "").unwrap_err();
+        assert!(error.contains("Study not saved") && error.contains("changed outside"));
+        assert!(stale.study.metadata.annotations.is_empty());
+        assert!(stale.study.history.undo.is_empty());
+        assert_eq!(fs::read(&destination).unwrap(), saved);
+        assert_eq!(fs::read_to_string(&source).unwrap(), original);
+        assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 2);
+    }
+
+    #[test]
     fn deleting_saved_study_keeps_open_and_parked_work_unsaved() {
         let temp = tempfile::tempdir().unwrap();
         let library = temp.path().join("library");
@@ -6458,6 +6528,7 @@ mod played_game_record_tests {
         let mut unrelated = saved.clone();
         let other_path = library.join("other.sgf");
         unrelated.study.library_path = Some(other_path.clone());
+        unrelated.study.revision = None;
         persist_study_document(&mut unrelated).unwrap();
         let before = write_collection_sgf(saved.study.collection.as_ref().unwrap());
         let mut app = BermudaAppRust::default();

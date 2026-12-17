@@ -15,7 +15,8 @@ An open finding is not an approved change or evidence of actual data loss.
 | Proposed review order | Assessment references | Status |
 | --- | --- | --- |
 | Keep saved analysis when removing games | P0-01 | Accepted |
-| Protect study saves, removal and import integrity | P0-02 to P0-05 | Open |
+| Protect Study Library saves | P0-02 | Accepted |
+| Protect removal and import integrity | P0-03 to P0-05 | Open |
 | Check thresholds, candidate choices, run selection and interpretation | P1-01 to P1-06, P1-13 to P1-14 | Open |
 | Review imports, catalogue identity, startup recovery, export privacy and remote matching | P1-07 to P1-12, P1-15 to P1-16 | Open |
 | Decide what each report contributes and what to retain | Parts 4–5, 15 | Open |
@@ -27,6 +28,25 @@ Keep BQI research separate. No replacement calculation or retrospective
 rescoring has been approved. The existing packaging hold remains in force.
 
 ## Latest workflow update
+
+17 December 2026 — P0-02 accepted. The proposed implementation protects the
+previous SGF during explicit saves and automatic saves of comments, annotations,
+variations, history and engine lines. It writes a private temporary file in the
+same directory, flushes and syncs the complete SGF, then publishes it atomically.
+New studies cannot overwrite a name collision. Existing studies must match the
+bytes last loaded or saved. Linux uses an advisory directory lock and directory
+sync. Windows uses file sharing restrictions, tempfile's replacement operation
+and a second file flush. A sync failure after replacement is reported separately
+so the editor retains the published revision. An external editor that renames
+a file during the final comparison can still race the save.
+
+Verification in an isolated Linux copy of 4445379 passed 51 core study tests,
+9 Qt study and candidate-save tests, the release desktop build, offscreen
+startup and git diff --check. Disposable tests cover partial writes, cleanup,
+stale edits, collisions, deletion, lock contention, annotation and comment
+persistence, variations and undo/redo. Native Windows replacement and sharing
+tests, actual power interruption and interactive warning checks remain pending.
+The source checkout was read-only during this work.
 
 16 December 2026: each newly created saved KataGo run now records Bermuda's
 canonical game hash and whole-game/focused-position scope. GUI review runs also

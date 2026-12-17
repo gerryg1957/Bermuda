@@ -38,6 +38,7 @@ pub mod sgf;
 pub mod sgf_writer;
 pub mod study_document;
 pub mod study_edit;
+pub mod study_file;
 pub mod study_structure;
 pub mod study_tree;
 pub mod task_progress;

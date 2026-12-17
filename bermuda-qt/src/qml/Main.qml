@@ -3226,13 +3226,43 @@ menuBar: MenuBar {
         root.showBrowserTab(root.lastBrowserTabIndex)
     }
     property string studySaveMessage: ""
+    Connections {
+        target: root.gameController
+        function onError_messageChanged() {
+            const message = root.gameController.error_message
+            if (message.startsWith("Study not saved:"))
+                studyWriteNotice.show(message)
+        }
+        function onStudySyncWarning(message) { studyWriteNotice.show(message) }
+    }
+    Dialog {
+        id: studyWriteNotice
+        anchors.centerIn: parent
+        modal: true
+        width: Math.min(520, root.width - 32)
+        leftPadding: 16
+        rightPadding: 16
+        title: qsTr("Study Library")
+        standardButtons: Dialog.Ok
+        function show(message) {
+            root.studySaveMessage = ""
+            studyWriteText.text = message
+            open()
+        }
+        contentItem: Label {
+            id: studyWriteText
+            textFormat: Text.PlainText
+            wrapMode: Text.Wrap
+        }
+    }
     function saveCurrentStudy() {
         if (!gameController.saveStudyToLibrary()) {
             studySaveMessage = gameController.error_message
             return
         }
         studyLibraryDialog.refreshEntries()
-        studySaveMessage = qsTr("Saved in Saved studies. Further edits save automatically.")
+        if (!studyWriteNotice.visible)
+            studySaveMessage = qsTr("Saved in Saved studies. Further edits save automatically.")
     }
     function trialTool(mode) {
         root.wholeGameReviewActive = false
