@@ -122,6 +122,17 @@ The database records:
 
 Multiple sources may refer to the same canonical game.
 
+## Catalogue SGF setup
+
+Professional Games and My Games record games actually played. Move files
+represent one starting board followed by moves. Before extracting a catalogue
+record, `importer::extract_catalogue_game` checks the first-child main line.
+It accepts initial setup, including handicap stones and separate setup nodes
+before play. A move and `AB`, `AW` or `AE` in one node, or any of these setup
+properties after the first move (including a pass), reject that game before
+publication. Comments, annotations and setup in other variations do not
+trigger this check. Use Studies for composed positions and board edits.
+
 ## Reimporting an occurrence
 
 The source name, version and locator identify one occurrence. Professional

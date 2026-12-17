@@ -118,6 +118,11 @@ The same canonical game may have more than one source occurrence. Source
 metadata and provenance remain attached to those occurrences rather than being
 folded into canonical game identity.
 
+File imports, OGS downloads and adding an open Study to My Games all apply
+the [catalogue setup rules](database-design.md#catalogue-sgf-setup) before
+computing the history hash. A rejected download earns no success receipt.
+Opening and editing a Study remain independent of catalogue validation.
+
 My Games file imports and games added from an open study use the canonical
 history hash as the manual source locator. Editing moves in the same file
 therefore gives a different locator. Correcting recorded metadata with the

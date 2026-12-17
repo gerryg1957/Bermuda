@@ -487,7 +487,7 @@ pub fn fetch(
                 ensure!(!stop.load(Ordering::Relaxed), "Stopped");
                 let collection = crate::parse_collection(&bytes)?;
                 ensure!(collection.trees.len() == 1, "Expected a single game SGF");
-                let record = crate::extract_main_variation(&collection)?;
+                let record = crate::importer::extract_catalogue_game(&collection)?;
                 ensure!(!record.moves.is_empty(), "This SGF has no moves");
                 // If a previously fetched record changes, do not silently attach
                 // its new metadata or history to an old canonical game.
@@ -667,6 +667,25 @@ mod tests {
             &AtomicBool::new(false),
             |_| {},
         )
+    }
+
+    #[test]
+    fn rejected_setup_is_retried_while_valid_downloads_are_receipted() -> Result<()> {
+        let t = tempfile::tempdir()?;
+        let p = project(&t);
+        let mut batch = fake(&[11, 12]);
+        batch.sgfs.insert(11, b"(;B[aa];AB[dd];W[bb])".to_vec());
+        let summary = run(&p, &mut batch)?;
+        assert_eq!((summary.added, summary.errors.len()), (1, 1));
+        assert!(summary.errors[0].contains("after move 1"));
+        assert!(summary.errors[0].contains("Study"));
+        let db = crate::database::open(&p.database_root())?;
+        let receipts: i64 = db.query_row("SELECT COUNT(*) FROM ogs_imported_games", [], |r| r.get(0))?;
+        assert_eq!(receipts, 1);
+        let mut retry = fake(&[11, 12]);
+        assert!(run(&p, &mut retry)?.errors.is_empty());
+        assert_eq!(retry.downloaded, [11]);
+        Ok(())
     }
 
     #[test]

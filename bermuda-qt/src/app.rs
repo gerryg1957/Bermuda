@@ -5895,7 +5895,7 @@ fn opened_game_record(document: &LoadedDocument) -> Result<GameRecord, String> {
     let collection = document.study.collection.as_ref()
         .ok_or_else(|| "Open an SGF game before adding it to My Games".to_owned())?;
     // Import the recorded main line, never the currently selected study variation.
-    let record = extract_main_variation(collection).map_err(|e| e.to_string())?;
+    let record = bermuda::importer::extract_catalogue_game(collection).map_err(|e| e.to_string())?;
     if record.moves.is_empty() {
         return Err("This is a position without game moves".to_owned());
     }
@@ -6780,6 +6780,17 @@ mod played_game_record_tests {
             .expect("create second game");
 
         assert_ne!(first.played_source_locator, second.played_source_locator,);
+    }
+
+    #[test]
+    fn opened_study_with_late_setup_cannot_be_added_to_my_games() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("setup.sgf");
+        fs::write(&source, "(;SZ[19];B[dd];AW[qq];W[pp])").unwrap();
+        let document = load_sgf_document(source.to_str().unwrap()).unwrap();
+        let error = opened_game_record(&document).unwrap_err();
+        assert!(error.contains("AW setup after move 1"));
+        assert!(error.contains("Study"));
     }
 
     #[test]

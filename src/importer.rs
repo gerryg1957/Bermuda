@@ -27,6 +27,34 @@ pub enum ImportOutcome {
     SkippedBoardSize { board_size: u8 },
 }
 
+/// Check setup timing before GameRecord collapses setup into the initial board.
+/// Follow only the first continuation, just as extract_main_variation does.
+pub fn extract_catalogue_game(collection: &crate::sgf::Collection) -> Result<GameRecord> {
+    let mut branch = collection.trees.first();
+    let mut moves = 0usize;
+    while let Some(tree) = branch {
+        for node in &tree.sequence {
+            let has_move = node.first("B").is_some() || node.first("W").is_some();
+            if let Some(property) = ["AB", "AW", "AE"]
+                .into_iter()
+                .find(|p| node.first(p).is_some())
+            {
+                if has_move {
+                    bail!("Main-line node mixes a move with {property} setup. Open the file as a Study.");
+                }
+                if moves > 0 {
+                    bail!("Main-line {property} setup after move {moves} cannot be imported. Open the file as a Study.");
+                }
+            }
+            if has_move {
+                moves += 1;
+            }
+        }
+        branch = tree.variations.first();
+    }
+    Ok(extract_main_variation(collection)?)
+}
+
 pub struct Importer {
     database_root: PathBuf,
     connection: Connection,
@@ -61,7 +89,7 @@ impl Importer {
         let collection =
             parse_collection(&bytes).with_context(|| format!("parsing {}", sgf_path.display()))?;
 
-        let record = extract_main_variation(&collection)
+        let record = extract_catalogue_game(&collection)
             .with_context(|| format!("extracting main variation from {}", sgf_path.display()))?;
 
         let original_path = sgf_path

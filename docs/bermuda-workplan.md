@@ -21,7 +21,8 @@ An open finding is not an approved change or evidence of actual data loss.
 | Review atomic import publication | P0-05 | Accepted |
 | Check thresholds, candidate choices, run selection and interpretation | P1-01 to P1-06, P1-13 to P1-14 | Open |
 | Detect changed content at an existing source locator | P1-07 | Open |
-| Review imports, catalogue identity, startup recovery, export privacy and remote matching | P1-09 to P1-12, P1-15 to P1-16 | Open |
+| Reject main-line setup edits in catalogue imports | P1-09 | Accepted |
+| Review imports, catalogue identity, startup recovery, export privacy and remote matching | P1-10 to P1-12, P1-15 to P1-16 | Open |
 | Retire OGS receipts on occurrence removal | P1-08 | Verified |
 | Decide what each report contributes and what to retain | Parts 4–5, 15 | Open |
 | Review pattern search, joseki, studies, engine workflows and usability | Parts 7–9 | Open |
@@ -32,6 +33,20 @@ Keep BQI research separate. No replacement calculation or retrospective
 rescoring has been approved. The existing packaging hold remains in force.
 
 ## Latest workflow update
+
+17 December 2026 — P1-09 implemented for review. Professional Games and My
+Games catalogue played games. Flattening later setup into the initial board
+changes the evidence. Professional imports, manual files, OGS downloads and
+Add from Study now check [setup timing](database-design.md#catalogue-sgf-setup)
+before extraction. Rejections suggest opening a Study and leave the rest of
+the batch running. Studies, existing records and first-tree selection are
+unchanged.
+
+Verification used disposable projects and mocked downloads. 58 focused
+tests passed, covering initial and handicap setup, passes, mixed nodes,
+annotations, side variations, Study loading, batch publication and OGS
+retry. The sandbox blocked a separate HTTP test from binding a loopback
+listener. The Qt release build and git diff --check passed.
 
 17 December 2026 — P1-07 implemented for review. Professional files and
 directories and direct records such as played games could reuse a locator
