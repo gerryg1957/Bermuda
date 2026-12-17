@@ -69,6 +69,7 @@ Kirigami.AbstractCard {
         importedGameIds = ids
         cataloguePlayer = ""; catalogueVersus = ""; catalogueColour = "either"
         catalogueEvent = ""; catalogueDateFrom = ""; catalogueDateTo = ""; catalogueResult = "any"
+        personalResultIndex = 0
         sortColumn = "date"; sortAscending = false
         sortThenColumn = "none"; sortThirdColumn = "none"
         applyCatalogueSearch()
@@ -323,6 +324,7 @@ Kirigami.AbstractCard {
     property string catalogueEvent: ""
     property string catalogueDateFrom: ""
     property string catalogueDateTo: ""
+    property int personalResultIndex: 0
     property string catalogueResult: "any"
 
     // These are the criteria that produced the rows currently displayed.
@@ -343,6 +345,7 @@ Kirigami.AbstractCard {
         if (appliedCatalogueEvent.length) parts.push(qsTr("Event: %1").arg(appliedCatalogueEvent))
         if (appliedCatalogueDateFrom.length) parts.push(qsTr("From: %1").arg(appliedCatalogueDateFrom))
         if (appliedCatalogueDateTo.length) parts.push(qsTr("To: %1").arg(appliedCatalogueDateTo))
+        if (showingMyGames && personalResultIndex !== 0) parts.push(personalResultBox.currentText)
         if (appliedCatalogueResult !== "any") parts.push(qsTr("Result: %1").arg(appliedCatalogueResult))
         return parts.length ? qsTr("Current search — %1").arg(parts.join(" · ")) : ""
     }
@@ -474,7 +477,7 @@ Kirigami.AbstractCard {
                     state.appliedCatalogueEvent,
                     state.appliedCatalogueDateFrom,
                     state.appliedCatalogueDateTo,
-                    state.appliedCatalogueResult, myGames)) {
+                    state.appliedCatalogueResult, myGames, myGames ? personalResultIndex : 0)) {
             if (myGames)
                 myGamesProjectLoaded = false
             else
@@ -580,6 +583,7 @@ Kirigami.AbstractCard {
     }
 
     function showAllGames() {
+        if (showingMyGames) personalResultIndex = 0
         cataloguePlayer = ""
         catalogueVersus = ""
         catalogueColour = "either"
@@ -1671,6 +1675,19 @@ Kirigami.AbstractCard {
                 Flow {
                     Layout.fillWidth: true
                     spacing: Kirigami.Units.smallSpacing
+                    ComboBox {
+                        visible: root.showingMyGames
+                        id: personalResultBox
+                        Accessible.name: qsTr("Result")
+                        model: [qsTr("All results"), qsTr("My wins"), qsTr("My losses"),
+                                qsTr("Draws"), qsTr("Unknown or unfinished")]
+                        implicitContentWidthPolicy: ComboBox.WidestText
+                        currentIndex: root.personalResultIndex
+                        onActivated: function(index) {
+                            root.personalResultIndex = index
+                            root.applyCatalogueSearch()
+                        }
+                    }
                     Button { text: qsTr("Search"); onClicked: root.applyCatalogueSearch() }
                     Button {
                         text: qsTr("Show all games")
@@ -1686,6 +1703,10 @@ Kirigami.AbstractCard {
                         onClicked: catalogueSortDialog.open()
                         ToolTip.visible: hovered
                         ToolTip.text: qsTr("Sort by several fields in sequence")
+                    }
+                    Label {
+                        visible: root.showingMyGames && root.myGamesProjectLoaded
+                        text: root.gameCountText(myGamesGameModel.matching_count)
                     }
                 }
                 Label {
@@ -2455,6 +2476,23 @@ Kirigami.AbstractCard {
             delegate: ItemDelegate {
                 id: rowDelegate
 
+                required property string winner
+                readonly property bool personal: root.showingMyGames
+
+                function escaped(value) {
+                    return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+                }
+
+                function playerText(white) {
+                    const name = white ? whitePlayer : blackPlayer
+                    const rank = white ? whiteRank : blackRank
+                    const suffix = rank ? " · " + rank : ""
+                    if (!personal)
+                        return name + suffix
+                    const won = winner === (white ? "white" : "black")
+                    return (won ? "<b>" + escaped(name) + "</b>" : escaped(name)) + escaped(suffix)
+                }
+
                 required property int index
                 required property var gameId
                 required property var gameSourceId
@@ -2476,7 +2514,7 @@ Kirigami.AbstractCard {
                 rightPadding: verticalScrollBar.width + 4
                 clip: true
 
-                readonly property bool recentlyImported: root.showingMyGames && root.importedGameIds.indexOf(gameId) >= 0
+                readonly property bool recentlyImported: personal && root.importedGameIds.indexOf(gameId) >= 0
                 property var menuGame: null
                 highlighted: root.selectedRow === index
 
@@ -2542,9 +2580,8 @@ Kirigami.AbstractCard {
                     spacing: 0
 
                     Label {
-                        text: root.whiteColumnFirst
-                              ? (rowDelegate.whitePlayer + (rowDelegate.whiteRank ? " · " + rowDelegate.whiteRank : ""))
-                              : (rowDelegate.blackPlayer + (rowDelegate.blackRank ? " · " + rowDelegate.blackRank : ""))
+                        textFormat: rowDelegate.personal ? Text.StyledText : Text.AutoText
+                        text: rowDelegate.playerText(root.whiteColumnFirst)
                         Layout.preferredWidth: root.playerColumnWidth
                         Layout.maximumWidth: root.playerColumnWidth
                         elide: Text.ElideRight
@@ -2556,9 +2593,8 @@ Kirigami.AbstractCard {
                     }
 
                     Label {
-                        text: root.whiteColumnFirst
-                              ? (rowDelegate.blackPlayer + (rowDelegate.blackRank ? " · " + rowDelegate.blackRank : ""))
-                              : (rowDelegate.whitePlayer + (rowDelegate.whiteRank ? " · " + rowDelegate.whiteRank : ""))
+                        textFormat: rowDelegate.personal ? Text.StyledText : Text.AutoText
+                        text: rowDelegate.playerText(!root.whiteColumnFirst)
                         Layout.preferredWidth: root.playerColumnWidth
                         Layout.maximumWidth: root.playerColumnWidth
                         elide: Text.ElideRight

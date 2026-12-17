@@ -110,8 +110,21 @@ pub struct GameListRow {
     pub match_count: Option<u32>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PersonalResultFilter {
+    #[default]
+    All,
+    Win,
+    Loss,
+    Draw,
+    Unknown,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct GameOccurrenceRow {
+    /// Number of matching source occurrences before pagination.
+    pub matching_count: i64,
+    pub winner: Option<PlayerColour>,
     pub game_source_id: i64,
     pub game_id: i64,
 
@@ -155,6 +168,8 @@ pub struct GameListQuery {
     pub date_from: Option<String>,
     pub date_to: Option<String>,
     pub result: GameResultFilter,
+    /// Only applies to source occurrences in My Games.
+    pub personal_result: PersonalResultFilter,
     pub sort_fields: Vec<SortField>,
     pub offset: u32,
     pub limit: u32,
@@ -173,6 +188,7 @@ impl Default for GameListQuery {
             date_from: None,
             date_to: None,
             result: GameResultFilter::Any,
+            personal_result: PersonalResultFilter::All,
             sort_fields: vec![
                 SortField::descending(GameColumn::Date),
                 SortField::ascending(GameColumn::BlackPlayer),
@@ -458,17 +474,19 @@ fn matchup_condition(
     }
 }
 
-fn result_condition(result: GameResultFilter) -> &'static str {
+fn result_condition(result: GameResultFilter) -> String {
+    result_condition_for(result, "selected_metadata.result")
+}
+
+fn result_condition_for(result: GameResultFilter, column: &str) -> String {
     match result {
-        GameResultFilter::Any => "1 = 1",
-        GameResultFilter::BlackWin => "selected_metadata.result LIKE 'B+%'",
-        GameResultFilter::WhiteWin => "selected_metadata.result LIKE 'W+%'",
+        GameResultFilter::Any => "1 = 1".to_owned(),
+        GameResultFilter::BlackWin => format!("{column} LIKE 'B+%'"),
+        GameResultFilter::WhiteWin => format!("{column} LIKE 'W+%'"),
         GameResultFilter::Jigo => {
-            "(selected_metadata.result LIKE 'Jigo%' \
-             OR selected_metadata.result = 'Draw' \
-             OR selected_metadata.result = '0')"
+            format!("({column} LIKE 'Jigo%' OR {column} = 'Draw' OR {column} = '0')")
         }
-        GameResultFilter::Void => "selected_metadata.result LIKE 'Void%'",
+        GameResultFilter::Void => format!("{column} LIKE 'Void%'"),
     }
 }
 
@@ -701,6 +719,41 @@ pub fn list_game_occurrences(
     let date_from = normalise_date_from(query.date_from.as_deref());
     let date_to = normalise_date_to(query.date_to.as_deref());
 
+    // Match the catalogue's B+/W+ and annotated Jigo conventions, plus
+    // the 0.0 draw spelling used by pattern results. Use the same outcome
+    // for filtering and display, independent of the selected player.
+    let column = "trim(selected_metadata.result) COLLATE NOCASE";
+    let outcome = format!(
+        "CASE WHEN {} THEN 'B'
+              WHEN {} THEN 'W'
+              WHEN {} OR {column} = '0.0' THEN 'draw'
+              ELSE 'unknown' END",
+        result_condition_for(GameResultFilter::BlackWin, column),
+        result_condition_for(GameResultFilter::WhiteWin, column),
+        result_condition_for(GameResultFilter::Jigo, column),
+    );
+    let mut me = None;
+    let personal_condition = match query.personal_result {
+        PersonalResultFilter::All => "1".to_owned(),
+        PersonalResultFilter::Draw => format!("({outcome}) = 'draw'"),
+        PersonalResultFilter::Unknown => format!("({outcome}) = 'unknown'"),
+        PersonalResultFilter::Win | PersonalResultFilter::Loss => {
+            me = crate::player_directory::PlayerDirectory::personal_player_id_on(connection)?;
+            let (black, white) = if query.personal_result == PersonalResultFilter::Win {
+                ("B", "W")
+            } else {
+                ("W", "B")
+            };
+            // IS NOT allows an unlinked opponent but excludes self-play.
+            format!("({outcome}) = CASE
+                WHEN selected_metadata.black_player_id = ?8
+                 AND selected_metadata.white_player_id IS NOT ?8 THEN '{black}'
+                WHEN selected_metadata.white_player_id = ?8
+                 AND selected_metadata.black_player_id IS NOT ?8 THEN '{white}'
+                END")
+        }
+    };
+
     let sql = format!(
         r#"
         SELECT
@@ -727,7 +780,9 @@ pub fn list_game_occurrences(
             selected_metadata.event,
             selected_metadata.komi,
             selected_metadata.black_rank,
-            selected_metadata.white_rank
+            selected_metadata.white_rank,
+            {outcome},
+            COUNT(*) OVER ()
 
         FROM game_sources
 
@@ -777,6 +832,8 @@ pub fn list_game_occurrences(
             {result_condition}
         )
 
+        AND ({personal_condition})
+
         ORDER BY {order_by}
 
         LIMIT ?1
@@ -788,19 +845,22 @@ pub fn list_game_occurrences(
         .prepare(&sql)
         .context("preparing game-occurrence query")?;
 
+    let limit = i64::from(query.limit);
+    let offset = i64::from(query.offset);
+    let parameters = params![
+        limit, offset, query.player, query.versus, query.event, date_from, date_to, me
+    ];
     let rows = statement
         .query_map(
-            params![
-                i64::from(query.limit),
-                i64::from(query.offset),
-                query.player.as_deref(),
-                query.versus.as_deref(),
-                query.event.as_deref(),
-                date_from.as_deref(),
-                date_to.as_deref(),
-            ],
+            &parameters[..statement.parameter_count()],
             |row| {
                 Ok(GameOccurrenceRow {
+                    matching_count: row.get(15)?,
+                    winner: match row.get::<_, String>(14)?.as_str() {
+                        "B" => Some(PlayerColour::Black),
+                        "W" => Some(PlayerColour::White),
+                        _ => None,
+                    },
                     game_source_id: row.get(0)?,
                     game_id: row.get(1)?,
                     black_player: row.get(2)?,
@@ -1374,6 +1434,82 @@ VALUES (
 "#,
         )?;
         Ok(connection)
+    }
+
+    #[test]
+    fn personal_results_require_one_confirmed_side_and_filter_before_paging() -> Result<()> {
+        let db = populated_test_connection()?;
+        let mut query = GameListQuery {
+            personal_result: PersonalResultFilter::Win,
+            limit: 1,
+            sort_fields: vec![SortField::ascending(GameColumn::Date)],
+            ..Default::default()
+        };
+        assert!(list_game_occurrences(&db, &query)?.is_empty());
+        db.execute_batch(
+            "CREATE TABLE personal_player (id INTEGER PRIMARY KEY, player_id INTEGER);
+             INSERT INTO personal_player VALUES (1, 10);
+             UPDATE game_metadata SET result='B+T' WHERE game_source_id=1;
+             UPDATE game_metadata SET white_player_id=10 WHERE game_source_id=3;",
+        )?;
+        // Source 1 has the same raw name and canonical game as 2 but no link.
+        let first = list_game_occurrences(&db, &query)?;
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].matching_count, 2);
+        assert_eq!(first[0].game_source_id, 3);
+        assert_eq!(first[0].winner, Some(PlayerColour::White));
+        query.offset = 1;
+        let second = list_game_occurrences(&db, &query)?;
+        assert_eq!(second[0].game_source_id, 2);
+        assert_eq!(second[0].winner, Some(PlayerColour::Black));
+
+        query.offset = 0;
+        query.player = Some("A. Alpha".into());
+        query.versus = Some("Beta".into());
+        query.event = Some("Spring".into());
+        query.result = GameResultFilter::BlackWin;
+        assert_eq!(list_game_occurrences(&db, &query)?[0].matching_count, 1);
+        query.result = GameResultFilter::WhiteWin;
+        assert!(list_game_occurrences(&db, &query)?.is_empty());
+
+        db.execute_batch(
+            "UPDATE game_metadata SET result=' w+F ' WHERE game_source_id=2;
+             UPDATE game_metadata SET result='B+Time' WHERE game_source_id=3;",
+        )?;
+        let losses = GameListQuery {
+            personal_result: PersonalResultFilter::Loss,
+            ..Default::default()
+        };
+        assert_eq!(list_game_occurrences(&db, &losses)?.len(), 2);
+        db.execute("UPDATE game_metadata SET black_player_id=10, white_player_id=10", [])?;
+        assert!(list_game_occurrences(&db, &losses)?.is_empty());
+        assert!(list_game_occurrences(&db, &GameListQuery {
+            personal_result: PersonalResultFilter::Win,
+            ..Default::default()
+        })?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn non_decisive_occurrences_have_no_winner_even_without_me() -> Result<()> {
+        let db = populated_test_connection()?;
+        for (filter, results) in [
+            (PersonalResultFilter::Draw, ["0", "0.0", "draw", "Jigo", "Jigo (ko)"]),
+            (PersonalResultFilter::Unknown, ["", "?", "Void", "Unfinished", "invalid"]),
+        ] {
+            for result in results {
+                db.execute("UPDATE game_metadata SET result=?1 WHERE game_source_id=2", [result])?;
+                let rows = list_game_occurrences(&db, &GameListQuery {
+                    personal_result: filter,
+                    ..Default::default()
+                })?;
+                assert!(rows.iter().any(|row| row.game_source_id == 2), "{result}");
+                assert!(rows.iter().all(|row| row.winner.is_none()));
+                // Only Unknown also includes source 1's NULL result.
+                assert_eq!(rows.len(), if filter == PersonalResultFilter::Draw { 1 } else { 2 });
+            }
+        }
+        Ok(())
     }
 
     #[test]

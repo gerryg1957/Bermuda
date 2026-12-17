@@ -31,6 +31,19 @@ rescoring has been approved. The existing packaging hold remains in force.
 
 ## Latest workflow update
 
+17 December 2026 — My Games tester requests implemented for review.
+The catalogue highlights the winning name while keeping ranks in regular
+type. A result dropdown filters source occurrences before paging and
+shows the full matching count. Personal wins and losses require exactly
+one side linked to Me. See [My Games names and results](my-games-names.md).
+The assessment and its review decisions are unchanged.
+
+Verification used disposable fixtures. All 55 catalogue, game-list and
+player-directory tests passed. An offscreen Qt 6 delegate check covered
+winner styling, selection, column swapping and escaped names. A second
+offscreen check covered the dropdown and reset action. Qt 6 lint completed
+with warnings. PySide6 was unavailable for the full Python UI scripts.
+
 17 December 2026 — P0-05 implemented for review. New games now finish
 their catalogue changes inside the transaction before publishing a move file.
 Under the existing writer lock, reuse a P0-04 verified file or flush and sync

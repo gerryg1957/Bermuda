@@ -107,8 +107,8 @@ ApplicationWindow {
     ListView {
         id: gameView; width: parent.width; height: parent.height; contentWidth: width
         model: ListModel {
-            ListElement { gameId: 42; gameSourceId: 1001; blackRank: "7k"; whiteRank: "6k"; blackPlayer: "Menu target"; whitePlayer: "Me"; playedDate: "2026-12-11"; result: "W+36.5"; event: "Fixture"; komi: "0.5" }
-            ListElement { gameId: 84; gameSourceId: 1002; blackRank: "7k"; whiteRank: "6k"; blackPlayer: "Other game"; whitePlayer: "Me"; playedDate: "2026-12-10"; result: "B+3.5"; event: "Fixture"; komi: "0.5" }
+            ListElement { gameId: 42; gameSourceId: 1001; blackRank: "7k"; whiteRank: "6k"; blackPlayer: "Menu target"; whitePlayer: "Me"; playedDate: "2026-12-11"; winner: "white"; result: "W+36.5"; event: "Fixture"; komi: "0.5" }
+            ListElement { gameId: 84; gameSourceId: 1002; blackRank: "7k"; whiteRank: "6k"; blackPlayer: "Other game"; whitePlayer: "Me"; playedDate: "2026-12-10"; winner: "black"; result: "B+3.5"; event: "Fixture"; komi: "0.5" }
         }
         ROW
     }

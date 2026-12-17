@@ -19,7 +19,7 @@ source = Path(sys.argv[1]).read_text() if len(sys.argv) > 1 else (base / 'bermud
 start = source.rfind('delegate: ItemDelegate {', 0, source.index('id: rowDelegate'))
 end = source.index('            Kirigami.PlaceholderMessage {', start)
 row = source[start:end].strip().removeprefix('delegate: ')
-values = dict(index='0', gameId='42', gameSourceId='1', blackRank='"7k+"', whiteRank='"7k+"', blackPlayer='"gerryg"', whitePlayer='"pdn16836"', playedDate='"2026-12-09"', result='"W+28.5"', event='"Internet Go Server game"', komi='"0.5"')
+values = dict(winner='"white"', index='0', gameId='42', gameSourceId='1', blackRank='"7k+"', whiteRank='"7k+"', blackPlayer='"gerryg"', whitePlayer='"pdn16836"', playedDate='"2026-12-09"', result='"W+28.5"', event='"Internet Go Server game"', komi='"0.5"')
 for name, value in values.items():
     row = re.sub(r'required property (\w+) ' + name + r'\b', r'property \1 ' + name + ': ' + value, row)
 row = row.replace('id: rowDelegate', 'id: rowDelegate; objectName: "catalogueRow"', 1)
@@ -82,6 +82,20 @@ Control {
     root.setParentItem(window.contentItem())
     window.show()
     delegate = root.findChild(QQuickItem, 'catalogueRow')
+    delegate.setProperty("whitePlayer", "Me")
+    delegate.setProperty("blackPlayer", "A & <B>")
+    for winner in ("white", "black", ""):
+        delegate.setProperty("winner", winner)
+        for swapped in (True, False):
+            root.setProperty("whiteColumnFirst", swapped)
+            labels = [item.property("text") for item in delegate.findChildren(QQuickItem)
+                      if " · 7k+" in str(item.property("text"))]
+            expected = ["<b>Me</b>" if winner == "white" else "Me",
+                        "<b>A &amp; &lt;B&gt;</b>" if winner == "black" else "A &amp; &lt;B&gt;"]
+            if not swapped:
+                expected.reverse()
+            assert labels == [name + " · 7k+" for name in expected], labels
+    delegate.setProperty("winner", "white")
     action = delegate.findChild(QQuickItem, 'analysisAction')
     for size in (10, 14, 20, 28):
         font = QFont(); font.setPointSize(size)

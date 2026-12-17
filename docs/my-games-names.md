@@ -37,6 +37,25 @@ The professional database remains separate. Its existing Player Names editor
 keeps its current behaviour and does not show Me controls. This increment does
 not rewrite names displayed in an already-open external SGF or saved study.
 
+## Finding games by result
+
+In My Games, bold type marks the winner’s name, including **Me**. Ranks
+stay in regular type. Draws and games without a known winner show both
+names in regular type.
+
+Choose **All results** (the default), **My wins**, **My losses**, **Draws**
+or **Unknown or unfinished** beside Search. The choice applies immediately
+alongside the player, opponent, colour and other filters. The count covers
+all matching games, including those beyond the current page. **Show all
+games** clears the filters.
+
+Wins and losses require exactly one side linked to your Me identity.
+Use **Manage names…** to link usernames from different sources. If neither
+side or both sides are linked to you, a recorded winner still appears in
+bold and the game remains available under **All results**. Draws and
+unknown results depend only on the recorded result. Unknown includes
+missing, void and unrecognised results.
+
 ## Storage and compatibility
 
 Existing player and alias tables hold the mappings. Setting Me adds an optional

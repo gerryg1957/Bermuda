@@ -5,7 +5,9 @@ use std::{fmt::Display, path::Path, pin::Pin};
 use cxx_qt_lib::{QByteArray, QHash, QHashPair_i32_QByteArray, QModelIndex, QString, QVariant};
 
 use bermuda::{
-    game_list::{GameColumn, GameListQuery, GameResultFilter, PlayerColour, SortField},
+    game_list::{
+        GameColumn, GameListQuery, GameResultFilter, PersonalResultFilter, PlayerColour, SortField,
+    },
     project_manager::ProjectManager,
 };
 
@@ -25,6 +27,7 @@ const EVENT_ROLE: i32 = GAME_ID_ROLE + 7;
 const KOMI_ROLE: i32 = GAME_ID_ROLE + 8;
 const HANDICAP_ROLE: i32 = GAME_ID_ROLE + 9;
 const GAME_SOURCE_ID_ROLE: i32 = GAME_ID_ROLE + 10;
+const WINNER_ROLE: i32 = GAME_ID_ROLE + 11;
 
 #[derive(Clone, Debug, Default)]
 struct GameListRow {
@@ -35,6 +38,8 @@ struct GameListRow {
     black_rank: String,
     white_rank: String,
     played_date: String,
+    winner: String,
+    matching_count: i64,
     result: String,
     event: String,
     komi: String,
@@ -46,6 +51,7 @@ pub struct GameListModelRust {
     rows: Vec<GameListRow>,
     database_name: QString,
     database_game_count: i64,
+    matching_count: i64,
     error_message: QString,
     loading: bool,
     loading_more: bool,
@@ -89,6 +95,7 @@ pub mod ffi {
         #[qproperty(QString, error_message)]
         #[qproperty(QString, database_name)]
         #[qproperty(i64, database_game_count)]
+        #[qproperty(i64, matching_count)]
         #[qproperty(bool, loading)]
         #[qproperty(bool, loading_more)]
         #[qproperty(bool, has_more)]
@@ -138,6 +145,7 @@ pub mod ffi {
             date_to: &QString,
             result: &QString,
             partial_names: bool,
+            personal_result: i32,
         ) -> bool;
 
         #[qsignal]
@@ -405,6 +413,7 @@ impl ffi::GameListModel {
             BLACK_RANK_ROLE => QVariant::from(&QString::from(&row.black_rank)),
             WHITE_RANK_ROLE => QVariant::from(&QString::from(&row.white_rank)),
             PLAYED_DATE_ROLE => QVariant::from(&QString::from(&row.played_date)),
+            WINNER_ROLE => QVariant::from(&QString::from(&row.winner)),
             RESULT_ROLE => QVariant::from(&QString::from(&row.result)),
             EVENT_ROLE => QVariant::from(&QString::from(&row.event)),
             KOMI_ROLE => QVariant::from(&QString::from(&row.komi)),
@@ -423,6 +432,7 @@ impl ffi::GameListModel {
         roles.insert(BLACK_RANK_ROLE, QByteArray::from("blackRank"));
         roles.insert(WHITE_RANK_ROLE, QByteArray::from("whiteRank"));
         roles.insert(PLAYED_DATE_ROLE, QByteArray::from("playedDate"));
+        roles.insert(WINNER_ROLE, QByteArray::from("winner"));
         roles.insert(RESULT_ROLE, QByteArray::from("result"));
         roles.insert(EVENT_ROLE, QByteArray::from("event"));
         roles.insert(KOMI_ROLE, QByteArray::from("komi"));
@@ -491,6 +501,7 @@ impl ffi::GameListModel {
         date_to: &QString,
         result: &QString,
         partial_names: bool,
+        personal_result: i32,
     ) -> bool {
         let mut sort_fields = Vec::new();
         let mut seen_columns = Vec::new();
@@ -591,6 +602,13 @@ impl ffi::GameListModel {
             date_from: optional_filter(date_from),
             date_to: optional_filter(date_to),
             result: result_filter,
+            personal_result: match personal_result {
+                1 => PersonalResultFilter::Win,
+                2 => PersonalResultFilter::Loss,
+                3 => PersonalResultFilter::Draw,
+                4 => PersonalResultFilter::Unknown,
+                _ => PersonalResultFilter::All,
+            },
             sort_fields,
             ..GameListQuery::default()
         };
@@ -606,6 +624,7 @@ impl ffi::GameListModel {
         let path = project_path.to_string();
         self.as_mut().set_database_name(QString::default());
         self.as_mut().set_database_game_count(0);
+        self.as_mut().set_matching_count(0);
 
         /*
          * Catalogue queries are deliberately paged. GameListQuery's default
@@ -672,7 +691,13 @@ impl ffi::GameListModel {
                     Ok((rows, name, count, warning)) => {
                         model.as_mut().set_database_name(QString::from(name));
                         model.as_mut().set_database_game_count(count);
-                        let has_more = page_limit > 0 && rows.len() == page_limit as usize;
+                        let matches = rows.first().map_or(0, |r| r.matching_count);
+                        model.as_mut().set_matching_count(matches);
+                        let has_more = if occurrence_mode {
+                            matches > rows.len() as i64
+                        } else {
+                            page_limit > 0 && rows.len() == page_limit as usize
+                        };
 
                         model.as_mut().begin_reset_model();
                         model.as_mut().rust_mut().rows = rows;
@@ -747,7 +772,13 @@ impl ffi::GameListModel {
 
                 match result {
                     Ok(rows) => {
-                        let has_more = page_limit > 0 && rows.len() == page_limit as usize;
+                        let has_more = if occurrence_mode {
+                            rows.first().is_some_and(|row| {
+                                row.matching_count > i64::from(offset) + rows.len() as i64
+                            })
+                        } else {
+                            page_limit > 0 && rows.len() == page_limit as usize
+                        };
 
                         if !rows.is_empty() {
                             let first = model.rust().rows.len();
@@ -810,6 +841,12 @@ fn load_catalogue_page(
                         .map(|game| GameListRow {
                             game_id: game.game_id,
                             game_source_id: game.game_source_id,
+                            matching_count: game.matching_count,
+                            winner: match game.winner {
+                                Some(PlayerColour::Black) => "black",
+                                Some(PlayerColour::White) => "white",
+                                _ => "",
+                            }.to_owned(),
                             black_player: optional_text(&game.black_player_display),
                             white_player: optional_text(&game.white_player_display),
                             black_rank: optional_text(&game.black_rank),
@@ -829,6 +866,8 @@ fn load_catalogue_page(
                         .map(|game| GameListRow {
                             game_id: game.game_id,
                             game_source_id: -1,
+                            matching_count: 0,
+                            winner: String::new(),
                             black_player: optional_text(&game.black_player_display),
                             white_player: optional_text(&game.white_player_display),
                             black_rank: optional_text(&game.black_rank),

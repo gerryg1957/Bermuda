@@ -124,12 +124,16 @@ impl PlayerDirectory {
     /// Optional additive metadata: older Bermuda versions can still open the
     /// database. Existing player deletion also clears Me via the foreign key.
     pub fn personal_player_id(&self) -> Result<Option<i64>> {
-        let exists: bool = self.connection.query_row(
+        Self::personal_player_id_on(&self.connection)
+    }
+
+    pub(crate) fn personal_player_id_on(connection: &Connection) -> Result<Option<i64>> {
+        let exists: bool = connection.query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'personal_player')",
             [], |row| row.get(0)
         ).context("checking personal player settings")?;
         if !exists { return Ok(None); }
-        self.connection.query_row(
+        connection.query_row(
             "SELECT player_id FROM personal_player WHERE id = 1", [], |row| row.get(0)
         ).optional().context("reading personal player identity")
     }
