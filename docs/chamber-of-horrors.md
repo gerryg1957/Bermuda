@@ -3,7 +3,9 @@
 Open **My games → Report card → Chamber of Horrors**. Choose All games, last 30/90 days or
 custom inclusive dates, then Update collection. Choose 1–200 positions,
 estimated points lost or win-chance drop, and optionally one position per game.
-Minimum loss (points) defaults to 3 and remembers your choice. It applies to both
+Minimum loss (points) defaults to 10 and keeps your existing saved choice.
+It also sets the threshold for [Lapses](my-games-report-card.md#lapses)
+in Report Card and live Trends. It applies to both
 sort orders. A move exactly at the threshold qualifies. If fewer positions qualify,
 the collection shows fewer; it never fills the list with smaller losses.
 The threshold is your study preference, not a rank category.

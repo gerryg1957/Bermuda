@@ -14,6 +14,8 @@ pub struct Options {
     #[serde(default)]
     pub min_loss: f64,
     pub one_per_game: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub game_ids: Vec<i64>,
     pub hidden: Vec<String>,
 }
 
@@ -25,6 +27,14 @@ pub fn vertex(v: &AnalysisVertex) -> String {
     }
 }
 
+pub(crate) fn qualifying_loss(d: &Value, colour: &Value, minimum: f64, by_win: bool) -> Option<f64> {
+    let loss = d["estimated_loss"].as_f64()?;
+    let win = d["win_loss"].as_f64().unwrap_or(0.0);
+    let positive = if by_win { win > 0.0 } else { loss > 0.0 };
+    (d["player"] == *colour && d["move"].as_u64()? > 0 && loss.is_finite()
+        && win.is_finite() && loss >= minimum && positive).then_some(loss)
+}
+
 pub fn build(project: &Project, analysis: &Path, options: &Options) -> Result<Value> {
     ensure!(options.from.is_empty() || crate::personal_snapshots::valid_trend_date(&options.from), "Enter a start date as YYYY-MM-DD");
     ensure!(options.to.is_empty() || crate::personal_snapshots::valid_trend_date(&options.to), "Enter an end date as YYYY-MM-DD");
@@ -34,7 +44,7 @@ pub fn build(project: &Project, analysis: &Path, options: &Options) -> Result<Va
     if project.player_directory()?.personal_player_id()?.is_none() {
         return Ok(json!({"needs_names":true,"entries":[]}));
     }
-    let (evidence, _, _) = crate::personal_report::saved_evidence(project, analysis, &[], 0)?;
+    let (evidence, _, _) = crate::personal_report::saved_evidence(project, analysis, &options.game_ids, 0)?;
     let mut different = 0;
     let mut entries = Vec::new();
     let (mut games, mut pending, mut partial, mut undated) = (0, 0, 0, 0);
@@ -52,12 +62,8 @@ pub fn build(project: &Project, analysis: &Path, options: &Options) -> Result<Va
         // Older runs may lack provenance hashes, but still contain the full history.
         let game_hash = crate::canonical_hash_hex_for_analysis(&run.request)?;
         for d in run.decisions() {
-            if d["player"] != meta["colour"] { continue; }
-            let loss = d["estimated_loss"].as_f64().unwrap_or(0.0);
-            let win = d["win_loss"].as_f64().unwrap_or(0.0);
-            if !loss.is_finite() || !win.is_finite() || loss < options.min_loss || (if options.by_win { win <= 0.0 } else { loss <= 0.0 }) { continue; }
-            let turn = d["move"].as_u64().unwrap_or(0) as usize;
-            if turn == 0 { continue; }
+            let Some(loss) = qualifying_loss(&d, &meta["colour"], options.min_loss, options.by_win) else { continue; };
+            let turn = d["move"].as_u64().unwrap() as usize;
             // Legacy row-ID keys cannot identify the original game after ID reuse.
             let key = format!("canonical:{game_hash}:{turn}");
             if options.hidden.contains(&key) { continue; }
@@ -147,6 +153,10 @@ mod tests {
     use crate::{Colour, AnalysisRequest, AnalysisResult, game_analysis::{AnalysisStore, GameAnalysis, Provenance}};
 
     fn save_analysis(project: &Project, id: i64, store: &AnalysisStore, run_id: &str) -> Result<GameAnalysis> {
+        save_scores(project, id, store, run_id, &[0.0, -5.0, 10.0, 7.0])
+    }
+
+    fn save_scores(project: &Project, id: i64, store: &AnalysisStore, run_id: &str, scores: &[f64]) -> Result<GameAnalysis> {
         let states = project.game_store()?.positions(id)?;
         let pos = crate::analysis_position_from_states(&states,states.len()-1)?;
         let mut run = store.restore(GameAnalysis {
@@ -158,7 +168,7 @@ mod tests {
                 score_perspective:"Black".into(),created_at:1,..Default::default()},
             results:vec![],refinements:vec![],
         })?;
-        for (turn,score) in [0.0,-5.0,10.0,7.0].into_iter().enumerate() {
+        for (turn,score) in scores.iter().copied().enumerate() {
             let mut result=AnalysisResult {missing_preferences: Default::default(), id:"test".into(),turn_number:turn as u32,current_player:if turn%2==0 {Colour::Black}else{Colour::White},
                 score_lead:score,win_rate:0.7-turn as f64*0.1,visits:200,candidates:vec![],is_during_search:false,warnings:vec![]};
             if turn == 0 {
@@ -173,6 +183,59 @@ mod tests {
             store.save_position(&run,&result)?;run.results.push(result);
         }
         Ok(run)
+    }
+
+    #[test]
+    fn lapses_use_adjacent_selections_and_ignore_chamber_filters() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let project = crate::project_manager::ProjectManager::new().create("Personal", temp.path().join("p"))?;
+        let path = temp.path().join("analysis.sqlite3");
+        let store = AnalysisStore::open(&path)?;
+        let mut ids = Vec::new();
+        for (i, last) in ["cc", "dd", "ee", "ff", "gg", "hh"].iter().enumerate() {
+            let sgf = format!("(;SZ[19]PB[me]PW[other]DT[2026-11-0{}];B[aa];W[bb];B[{last}])", i+1);
+            let record = crate::extract_main_variation(&crate::parse_collection(sgf.as_bytes())?)?;
+            let crate::importer::ImportOutcome::Imported { game_id, .. } =
+                project.importer()?.import_record("Test", "1", last, &record)? else { panic!("expected new game") };
+            ids.push(game_id);
+        }
+        let db = crate::database::open(&project.database_root())?;
+        let source = db.query_row("SELECT id FROM sources WHERE name='Test'", [], |r| r.get(0))?;
+        project.player_directory()?.save_my_names(None, "Me", &[(source, "me".into())])?;
+        // Previous three: two games just below threshold with larger opponent
+        // mistakes and one pending. Current three: two lapses, partial, exact.
+        for i in [0, 1] {
+            save_scores(&project, ids[i], &store, &format!("below{i}"), &[0., -9.99, 10., 1.])?;
+        }
+        save_scores(&project, ids[3], &store, "twice", &[0., -12., 10., -1.])?;
+        save_scores(&project, ids[4], &store, "partial", &[0., -20.])?;
+        save_scores(&project, ids[5], &store, "exact", &[0., -10., 10., 9.])?;
+        let live = |limit, minimum| crate::personal_report::build_live(&project, &path, &[], limit, minimum);
+        let card = live(3, 10)?;
+        assert_eq!(card["partial"], 1);
+        assert_eq!(card["lapses"]["eligible"], 2);
+        assert_eq!(card["lapses"]["count"], 2);
+        assert_eq!(card["previous_lapses"], json!({"selected":3,"eligible":2,"count":0,"game_ids":[]}));
+        assert_eq!(live(3, 11)?["lapses"]["count"], 1);
+        assert!(live(4, 10)?["previous_lapses"].is_null());
+        let all = live(0, 10)?;
+        assert!(all["previous_lapses"].is_null());
+        assert_eq!(all["lapses"]["eligible"], 4);
+        assert_eq!(all["lapses"]["count"], 2);
+        let single = crate::personal_report::build_live(&project, &path, &[ids[3]], 3, 10)?;
+        assert!(single["previous_lapses"].is_null());
+        let mut options = Options { limit: 20, min_loss: 10.,
+            game_ids: serde_json::from_value(single["lapses"]["game_ids"].clone())?, ..Default::default() };
+        assert_eq!(build(&project, &path, &options)?["entries"].as_array().unwrap().len(), 2);
+        options.game_ids.clear();
+        options.limit = 1;
+        let limited = build(&project, &path, &options)?;
+        assert_eq!(limited["entries"].as_array().unwrap().len(), 1);
+        options.hidden.push(limited["entries"][0]["key"].as_str().unwrap().into());
+        options.one_per_game = true;
+        assert_eq!(build(&project, &path, &options)?["entries"][0]["move"], 3);
+        assert_eq!(live(3, 10)?["lapses"], card["lapses"]);
+        Ok(())
     }
 
     #[test]

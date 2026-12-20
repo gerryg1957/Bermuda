@@ -68,14 +68,32 @@ pub fn build_selected(project: &Project, analysis_path: &Path, selected: &[i64])
 
 /// Zero selects all identified games. Explicit IDs take precedence over the limit.
 pub fn build_selected_with_limit(project: &Project, analysis_path: &Path, selected: &[i64], limit: usize) -> Result<Value> {
+    build_live(project, analysis_path, selected, limit, 10)
+}
+
+pub fn build_live(project: &Project, analysis_path: &Path, selected: &[i64], limit: usize, minimum: i32) -> Result<Value> {
     if project.player_directory()?.personal_player_id()?.is_none() {
         return Ok(json!({"needs_names": true}));
     }
-    let (evidence, total, identified) = saved_evidence(project, analysis_path, selected, limit)?;
-    let mut report = summarise(&evidence, total, identified)?;
+    // Keep the two windows adjacent even when some games have no usable analysis.
+    let compare = selected.is_empty() && limit > 0;
+    let depth = if compare { limit.saturating_mul(2) } else { limit };
+    let (rows, total, identified) = saved_evidence(project, analysis_path, selected, depth)?;
+    let current = if compare { limit.min(rows.len()) } else { rows.len() };
+    let (evidence, previous) = rows.split_at(current);
+    let mut report = summarise(evidence, total, identified, false, Some(minimum))?;
+    report["minimum_loss"] = json!(minimum);
+    if compare && previous.len() == limit {
+        let prior = previous.iter().filter_map(|(game, run)| {
+            let run = run.as_ref().filter(|r| r.complete())?;
+            let lapse = game_lapse(&run.decisions(), &game["colour"], minimum)?;
+            Some((&game["game_id"], lapse))
+        });
+        report["previous_lapses"] = lapse_counts(previous.len(), prior);
+    }
     // Live Trends can narrow the date range after loading. Preserve raw build
     // differences even when the reporting key groups equivalent rebuilds.
-    for (_, run) in &evidence {
+    for (_, run) in evidence {
         if let Some(run) = run.as_ref().filter(|r| r.complete()) {
             let (engine, network, config) = run.provenance.identity();
             report["run_settings"][&run.run_id] = json!([[engine, run.provenance.katago_version], network, config]);
@@ -203,9 +221,30 @@ pub(crate) fn saved_evidence(project: &Project, analysis_path: &Path, selected: 
     Ok((evidence, total, identified))
 }
 
-/// Shared by the live report and immutable snapshots. Never reloads a run.
-pub(crate) fn summarise(evidence: &[(Value, Option<GameAnalysis>)], total: i64, identified: i64) -> Result<Value> {
-    summarise_with_komi_pooling(evidence, total, identified, false)
+// None is missing evidence. A game with assessed moves below the threshold
+// is a measured negative, even if every personal move gained points.
+fn game_lapse(decisions: &[Value], colour: &Value, minimum: i32) -> Option<bool> {
+    let mut assessed = false;
+    for decision in decisions {
+        if decision["player"] != *colour || !decision["estimated_loss"].as_f64().is_some_and(f64::is_finite) {
+            continue;
+        }
+        assessed = true;
+        if crate::horrors::qualifying_loss(decision, colour, f64::from(minimum), false).is_some() {
+            return Some(true);
+        }
+    }
+    assessed.then_some(false)
+}
+
+fn lapse_counts<'a>(selected: usize, games: impl Iterator<Item = (&'a Value, bool)>) -> Value {
+    let mut eligible = 0;
+    let mut ids = Vec::new();
+    for (id, lapse) in games {
+        eligible += 1;
+        if lapse { ids.push(id); }
+    }
+    json!({"selected":selected, "eligible":eligible, "count":ids.len(), "game_ids":ids})
 }
 
 /// Weekly summaries use each game's recorded komi but pool their loss buckets,
@@ -217,8 +256,13 @@ pub(crate) fn comparable_settings_key(run: &crate::game_analysis::GameAnalysis) 
 }
 
 pub(crate) fn summarise_with_komi_pooling(evidence: &[(Value, Option<GameAnalysis>)], total: i64, identified: i64, pool_komi: bool) -> Result<Value> {
+    summarise(evidence, total, identified, pool_komi, None)
+}
+
+fn summarise(evidence: &[(Value, Option<GameAnalysis>)], total: i64, identified: i64, pool_komi: bool, minimum: Option<i32>) -> Result<Value> {
     let mut complete = 0;
     let mut partial = 0;
+    let mut lapses = Vec::new();
     let mut groups: BTreeMap<String, Value> = BTreeMap::new();
     let mut pending = Vec::new();
     for (game, run) in evidence {
@@ -242,8 +286,10 @@ pub(crate) fn summarise_with_komi_pooling(evidence: &[(Value, Option<GameAnalysi
             "colour": colour, "result": game["result"], "complete": run.complete(), "positions": run.results.len(), "total": run.total()
         }));
         if !run.complete() { continue; }
+        let decisions = run.decisions();
+        let lapse = minimum.and_then(|points| game_lapse(&decisions, colour, points));
         let mut game_buckets = [0u64; 4];
-        for decision in run.decisions() {
+        for decision in decisions {
             if decision["player"] != json!(colour) { continue; }
             let Some(loss) = decision["estimated_loss"].as_f64().filter(|v| v.is_finite()) else { continue; };
             group["decisions"] = json!(group["decisions"].as_u64().unwrap() + 1);
@@ -269,18 +315,38 @@ pub(crate) fn summarise_with_komi_pooling(evidence: &[(Value, Option<GameAnalysi
             }
         }
         let game_summary = group["analysed"].as_array_mut().unwrap().last_mut().unwrap();
+        if let Some(lapse) = lapse {
+            lapses.push((game_id, lapse));
+            game_summary["lapse"] = json!(lapse);
+        }
         game_summary["buckets"] = json!(game_buckets);
         game_summary["decisions"] = json!(game_buckets.iter().sum::<u64>());
     }
-    Ok(json!({"settings": settings_summary(evidence.iter().filter_map(|(_, run)| run.as_ref())), "needs_names": false, "total": total, "identified": identified,
+    let mut report = json!({"settings": settings_summary(evidence.iter().filter_map(|(_, run)| run.as_ref())), "needs_names": false, "total": total, "identified": identified,
         "selected": evidence.len(), "complete": complete, "partial": partial,
-        "pending": pending, "groups": groups.into_values().collect::<Vec<_>>() }))
+        "pending": pending, "groups": groups.into_values().collect::<Vec<_>>() });
+    if minimum.is_some() {
+        report["lapses"] = lapse_counts(evidence.len(), lapses.into_iter());
+    }
+    Ok(report)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{AnalysisRequest, AnalysisResult, game_analysis::Provenance};
+
+    #[test]
+    fn lapse_requires_an_assessed_personal_move() {
+        let me = json!("Black");
+        let mut decisions = vec![
+            json!({"player":"White", "move":2, "estimated_loss":15.0}),
+            json!({"player":"Black", "move":3, "estimated_loss":null}),
+        ];
+        assert_eq!(game_lapse(&decisions, &me, 10), None);
+        decisions.push(json!({"player":"Black", "move":5, "estimated_loss":-1.0}));
+        assert_eq!(game_lapse(&decisions, &me, 10), Some(false));
+    }
 
     #[test]
     fn explicit_selection_includes_old_games_and_ignores_unmatched_ids() -> Result<()> {

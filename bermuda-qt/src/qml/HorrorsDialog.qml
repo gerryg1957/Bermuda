@@ -30,7 +30,7 @@ Dialog {
         location: StandardPaths.writableLocation(StandardPaths.ConfigLocation) + "/moyodb.ini"
         category: "ChamberOfHorrors"
         property string reviewedJson: "{}"
-        property int minimumLoss: 3
+        property int minimumLoss: 10
     }
     HorrorsModel { id: horrorModel }
     function key(entry) { return projectPath + "|" + entry.key }
@@ -41,6 +41,25 @@ Dialog {
         prefs.reviewedJson = JSON.stringify(copy)
         if (hideReviewed.checked) dirty = true
     }
+    readonly property int threshold: prefs.minimumLoss
+    property var lapseIds: []
+    property var savedControls: null
+    function showCollection(ids) {
+        if (savedControls) {
+            order.currentIndex = savedControls.order
+            onePerGame.checked = savedControls.one
+            hideReviewed.checked = savedControls.hide
+            savedControls = null
+        }
+        lapseIds = ids
+        if (ids.length) {
+            savedControls = {order:order.currentIndex, one:onePerGame.checked, hide:hideReviewed.checked}
+            order.currentIndex = 0
+            onePerGame.checked = false
+            hideReviewed.checked = false
+        }
+        open()
+    }
     function refresh() {
         navigationError = ""
         const hidden = []
@@ -50,7 +69,8 @@ Dialog {
                 if (k.indexOf(prefix) === 0) hidden.push(k.slice(prefix.length))
             })
         }
-        horrorModel.refresh(projectPath, JSON.stringify({from:fromDate.text.trim(),to:toDate.text.trim(),
+        horrorModel.refresh(projectPath, JSON.stringify({game_ids:lapseIds,
+            from:lapseIds.length ? "" : fromDate.text.trim(), to:lapseIds.length ? "" : toDate.text.trim(),
             limit:count.value, min_loss:minimumLoss.value, by_win:order.currentIndex === 1, one_per_game:onePerGame.checked, hidden:hidden}))
         dirty = false
     }
@@ -83,9 +103,10 @@ Dialog {
         Flow {
             Layout.fillWidth: true; spacing: 8
             enabled: !horrorModel.loading
-            ComboBox { id: period; model: ["All games", "Last 30 days", "Last 90 days", "Custom dates"]; onActivated: dialog.setPeriod() }
-            TextField { id: fromDate; width: 145; placeholderText: "From YYYY-MM-DD"; enabled: period.currentIndex === 3; onTextChanged: dialog.dirty = true }
-            TextField { id: toDate; width: 145; placeholderText: "To YYYY-MM-DD"; enabled: period.currentIndex === 3; onTextChanged: dialog.dirty = true }
+            Label { visible: dialog.lapseIds.length > 0; text: qsTr("Report Card · games with lapses"); topPadding: 10 }
+            ComboBox { id: period; visible: !dialog.lapseIds.length; model: ["All games", "Last 30 days", "Last 90 days", "Custom dates"]; onActivated: dialog.setPeriod() }
+            TextField { id: fromDate; visible: !dialog.lapseIds.length; width: 145; placeholderText: "From YYYY-MM-DD"; enabled: period.currentIndex === 3; onTextChanged: dialog.dirty = true }
+            TextField { id: toDate; visible: !dialog.lapseIds.length; width: 145; placeholderText: "To YYYY-MM-DD"; enabled: period.currentIndex === 3; onTextChanged: dialog.dirty = true }
             Label { text: qsTr("Minimum loss (points):"); topPadding: 10 }
             SpinBox {
                 id: minimumLoss
@@ -111,12 +132,17 @@ Dialog {
             Layout.fillWidth: true; wrapMode: Text.Wrap
             text: dialog.navigationError || horrorModel.error_message || (dialog.report.needs_names ? qsTr("Use Manage names in My games to tell Bermuda which player names are yours.") :
                 horrorModel.loading ? qsTr("Reading saved analysis…") :
-                qsTr("%1 positions shown · %2 games in period · %3 awaiting analysis · %4 partially analysed · %5 with different settings")
-                    .arg((dialog.report.entries || []).length).arg(dialog.report.games || 0).arg(dialog.report.pending || 0).arg(dialog.report.partial || 0).arg(dialog.report.different || 0))
+                [qsTr("Positions shown: %1 of %2").arg((dialog.report.entries || []).length).arg(dialog.report.available || 0),
+                 qsTr("Games selected: %1").arg(dialog.report.games || 0),
+                 dialog.report.pending ? qsTr("%1 awaiting analysis").arg(dialog.report.pending) : "",
+                 dialog.report.partial ? qsTr("%1 partially analysed").arg(dialog.report.partial) : "",
+                 dialog.report.different ? qsTr("%1 with different settings").arg(dialog.report.different) : ""].filter(Boolean).join(" · "))
         }
         Label {
             Layout.fillWidth: true; wrapMode: Text.Wrap
-            text: qsTr("Square: your played move. A: engine recommendation. Uses complete analysis. No new KataGo runs. Undated games appear only with All games. Print opens in your browser.")
+            text: qsTr("Square: your played move. A: engine recommendation. Uses complete analysis. No new KataGo runs.")
+                + (dialog.lapseIds.length ? "" : qsTr(" Undated games appear only with All games."))
+                + qsTr(" Print opens in your browser.")
         }
         AnalysisSettingsNote { settings: dialog.report.settings }
         Label { visible: dialog.dirty; text: qsTr("Options changed — update the collection to apply them.") }

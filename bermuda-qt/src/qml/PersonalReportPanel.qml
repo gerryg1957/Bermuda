@@ -21,6 +21,7 @@ Frame {
     property string standardRules: "japanese"
     property real standardKomi: 6.5
     property bool hasReference: false
+    property int minimumLoss: 10
     property bool strictReports: false
     signal changeStrict(bool value)
     signal saveStandard(int visits, string rules, real komi)
@@ -110,7 +111,24 @@ Frame {
             .sort(function(a, b) { return b.win_loss - a.win_loss })
         return Object.assign({}, game, {move: examples.length ? examples[0].move : 1})
     }
-    signal openHorrors()
+    signal openHorrors(var ids)
+    function lapseText(stats, previous) {
+        if (!stats) return ""
+        const n = stats.eligible
+        const label = previous ? (stats.selected === 1 ? qsTr("Previous game") : qsTr("Previous %1 games").arg(stats.selected))
+                               : qsTr("Current selection")
+        if (!n) return label + qsTr(": no eligible games with assessed personal moves.")
+        const rate = (100 * stats.count / n).toFixed(1).replace(/\.0$/, "") + "%"
+        if (previous) {
+            const coverage = n < stats.selected ? qsTr(" (%1 eligible)").arg(n) : ""
+            return label + coverage + ": " + rate + "."
+        }
+        const games = n === 1 ? qsTr("1 eligible game") : qsTr("%1 eligible games").arg(n)
+        const cost = report.minimum_loss === 1 ? qsTr("1 point") : qsTr("%1 points").arg(report.minimum_loss)
+        return qsTr("%1 of %2 (%3) contained a move of yours costing an estimated %4 or more.")
+            .arg(stats.count).arg(games).arg(rate).arg(cost)
+            + (n < stats.selected ? " " + qsTr("Coverage: %1 of %2.").arg(n).arg(stats.selected) : "")
+    }
     signal openMoveMap()
     signal closeReport()
     signal manageNames()
@@ -126,13 +144,14 @@ Frame {
     }
     PersonalReportModel {
         id: reportModel
+        minimum_loss: panel.minimumLoss
         recent_game_limit: reportPreferences.gameLimit
         selected_ids_json: JSON.stringify(panel.importedIds)
         batch_selection_ids_json: JSON.stringify(panel.batchSelectionIds)
         onBatch_busyChanged: if (!batch_busy) panel.refresh()
         onLoadingChanged: if (!loading && !error_message.length) Qt.callLater(function() { if (!reportModel.loading && !reportModel.error_message.length) panel.reportReady() })
     }
-    PersonalSnapshotsDialog { id: snapshotsDialog }
+    PersonalSnapshotsDialog { id: snapshotsDialog; minimumLoss: panel.minimumLoss }
     Dialog {
         leftPadding: 16
         rightPadding: 16
@@ -187,7 +206,7 @@ Frame {
             Button {
                 text: qsTr("Chamber of Horrors…")
                 enabled: !panel.batchBusy && !reportModel.loading
-                onClicked: panel.openHorrors()
+                onClicked: panel.openHorrors([])
             }
         }
         Label { text: panel.importedIds.length ? qsTr("%1 imported games selected").arg(panel.importedIds.length) : (reportPreferences.gameLimit === 0 ? qsTr("All my games") : qsTr("Most recent %1 games").arg(reportPreferences.gameLimit)); wrapMode: Text.Wrap; Layout.fillWidth: true }
@@ -411,6 +430,23 @@ Frame {
                             .arg(panel.report.selected || 0).arg(panel.report.identified || 0)
                             .arg((panel.report.total || 0) - (panel.report.identified || 0))
                         wrapMode: Text.Wrap; Layout.fillWidth: true
+                    }
+                }
+                ColumnLayout {
+                    visible: !!panel.report.lapses
+                    Layout.fillWidth: true
+                    RowLayout {
+                        Label { text: qsTr("Lapses"); font.bold: true; Layout.fillWidth: true }
+                        Button {
+                            visible: !!panel.report.lapses && panel.report.lapses.count > 0
+                            enabled: !panel.batchBusy
+                            text: qsTr("View in Chamber…")
+                            onClicked: panel.openHorrors(panel.report.lapses.game_ids)
+                        }
+                    }
+                    Label {
+                        Layout.fillWidth: true; wrapMode: Text.Wrap
+                        text: [panel.lapseText(panel.report.lapses, false), panel.lapseText(panel.report.previous_lapses, true)].filter(Boolean).join(" ")
                     }
                 }
                 Label {

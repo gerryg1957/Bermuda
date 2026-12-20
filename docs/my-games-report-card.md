@@ -3,8 +3,8 @@
 Open **Library → My games → Report card**. Choose **Manage my names…** first if
 Bermuda does not yet know who you are. After changing names, press **Refresh**.
 
-The report selects at most 20 canonical games by descending game date, then game
-ID. Undated games come last. Duplicate imports count once. Games with neither
+The report defaults to the most recent 20 canonical games by descending game
+date, then game ID. Set **Games in live report** to zero for all games. Undated games come last. Duplicate imports count once. Games with neither
 colour mapped to Me, or both colours mapped to Me across their sources, are
 excluded and counted separately.
 
@@ -40,9 +40,32 @@ this?** available. Existing study replacement and copy-on-write behaviour applie
 runs; **Without matching analysis** opens a game in the existing whole-game review.
 Analysis starts explicitly there or through **Analyse pending games**.
 
-Generation runs on a worker thread, replays at most 20 games, scans saved headers
-once and loads one game's saved results at a time. Header scanning is linear in
-saved runs; an indexed catalogue can follow if measurements justify it.
+## Lapses
+
+Lapses shows how often a game contains at least one move of yours costing
+the [Chamber of Horrors](chamber-of-horrors.md) minimum estimated loss or
+more. The default is 10 points. Change **Minimum loss (points)** in the
+Chamber to update both the card and live Trends when you close the Chamber.
+
+Each game counts once, even with several qualifying moves. Only completed
+analyses with at least one assessed move of yours count. For example, if
+16 of the last 20 games qualify for analysis and four of those contain a
+lapse, the rate is 25%. The other four games stay outside the denominator.
+A zero rate means there were eligible games and none contained a lapse.
+
+The previous period covers the same number of games immediately before
+the current selection. Each period shows its own coverage. Missing analyses
+do not move the boundary. The comparison is omitted for all games, explicit
+import selections and shorter histories.
+
+**View in Chamber…** opens the current games with lapses, including reviewed
+moves. The Chamber position limit still applies to the list. Changing the
+limit, review flags, sorting or one-per-game option leaves the rate unchanged.
+
+In live **Trends**, choose **Lapses (%)**. Lower is better. The chart uses
+dated games and calculates the rate separately for each week, month or block
+of games. Each eligible game on its own scores 0% or 100%. Missing evidence
+leaves a gap. Saved reports and exports are unchanged.
 
 ## Validation
 

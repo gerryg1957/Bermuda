@@ -16,6 +16,7 @@ mod ffi {
     unsafe extern "RustQt" {
         #[qobject]
         #[qml_element]
+        #[qproperty(i32, minimum_loss)]
         #[qproperty(bool, busy)]
         #[qproperty(QString, games_json)]
         #[qproperty(QString, archive_json)]
@@ -71,6 +72,7 @@ mod ffi {
 }
 #[derive(Default)]
 pub struct PersonalSnapshotModelRust {
+    minimum_loss: i32,
     busy: bool,
     games_json: QString,
     archive_json: QString,
@@ -136,6 +138,7 @@ impl ffi::PersonalSnapshotModel {
         self.as_mut().set_notice(QString::default());
         // Reset first so opening the same saved report again emits a change.
         self.as_mut().set_report_url(QUrl::default());
+        let minimum = self.rust().minimum_loss;
         let thread = self.qt_thread();
         std::thread::spawn(move || {
             let result = (|| -> anyhow::Result<_> {
@@ -148,7 +151,7 @@ impl ffi::PersonalSnapshotModel {
                     Some((|| -> anyhow::Result<_> {
                         let analysis = crate::app::katago_working_directory()
                             .map_err(anyhow::Error::msg)?.join("game-analysis.sqlite3");
-                        bermuda::personal_report::build_selected_with_limit(&project, &analysis, &[], 0)
+                        bermuda::personal_report::build_live(&project, &analysis, &[], 0, minimum)
                     })().map_err(|error| format!("{error:#}")))
                 } else { None };
                 let notice = match action {

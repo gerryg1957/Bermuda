@@ -16,6 +16,7 @@ mod ffi {
         #[qproperty(QString, batch_selection_ids_json)]
         #[qproperty(QString, report_json)]
         #[qproperty(QString, error_message)]
+        #[qproperty(i32, minimum_loss)]
         #[qproperty(bool, loading)]
         #[qproperty(bool, batch_busy)]
         #[qproperty(QString, batch_status)]
@@ -51,6 +52,7 @@ pub struct PersonalReportModelRust {
     batch_selection_ids_json: QString,
     report_json: QString,
     error_message: QString,
+    minimum_loss: i32,
     loading: bool,
     batch_busy: bool,
     batch_status: QString,
@@ -73,6 +75,7 @@ impl ffi::PersonalReportModel {
         let path = project_path.to_string();
         let retry_path = path.clone();
         let requested_selection = selected_text.clone();
+        let minimum = self.rust().minimum_loss;
         let thread = self.qt_thread();
         std::thread::spawn(move || {
             let result = (|| -> anyhow::Result<_> {
@@ -80,7 +83,7 @@ impl ffi::PersonalReportModel {
                 let analysis = crate::app::katago_working_directory().map_err(anyhow::Error::msg)?
                     .join("game-analysis.sqlite3");
                 let selected: Vec<i64> = serde_json::from_str(if selected_text.is_empty() { "[]" } else { &selected_text })?;
-                let mut report = bermuda::personal_report::build_selected_with_limit(&project, &analysis, &selected, limit)?;
+                let mut report = bermuda::personal_report::build_live(&project, &analysis, &selected, limit, minimum)?;
                 report["pending_ids"] = serde_json::json!(bermuda::personal_report::outstanding_ids_in_report(&report));
                 report["selected_batch_ids"] = serde_json::json!(bermuda::personal_report::identified_game_ids(&project, &selected, limit)?);
                 report["all_batch_ids"] = serde_json::json!(bermuda::personal_report::identified_game_ids(&project, &[], 0)?);

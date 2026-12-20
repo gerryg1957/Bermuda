@@ -75,12 +75,14 @@ function allOption(report, from, to) {
 }
 function prepare(report, key, bucket, from, to, grouping, blockSize, weeklyAnchor, today) {
     const keys = Array.isArray(key) ? key : [key]
+    const lapses = bucket === "lapses"
+    const eligible = function(g) { return assessed(g) && (!lapses || typeof g.lapse === "boolean") }
     const matches = function(g) { return keys.indexOf(g.key) >= 0 }
     const all = games(report), start = from ? day(from) : -Infinity, end = to ? day(to) : Infinity
     if (isNaN(start) || isNaN(end) || start > end) return {error:"Enter valid dates, with From no later than To.",points:[]}
     const anchor = day(weeklyAnchor), anchored = grouping === "week" && isFinite(anchor)
     const dated = all.filter(function(g) { const t=day(g.date); return isFinite(t) && t>=start && t<=end && (!anchored || t>=anchor) })
-    const contributing = dated.filter(function(g) { return matches(g) && assessed(g) })
+    const contributing = dated.filter(function(g) { return matches(g) && eligible(g) })
     // Calendar bins retain empty internal periods as gaps. Game-based views
     // contain contributing games only, with the exclusions counted separately.
     const input = grouping === "each" || grouping === "games" ? contributing : dated
@@ -101,8 +103,10 @@ function prepare(report, key, bucket, from, to, grouping, blockSize, weeklyAncho
         else if (!matches(g)) bin.other++
         else {
             if (g.complete) bin.complete++; else bin.partial++
-            if (assessed(g)) {
-                bin.moves+=g.decisions;bin.count+=g.buckets[bucket]
+            if (eligible(g)) {
+                bin.moves += g.decisions
+                bin.eligible = (bin.eligible || 0) + 1
+                bin.count += lapses ? Number(g.lapse) : g.buckets[bucket]
                 bin.visits=bin.visits || []
                 if (Number.isFinite(g.visits) && bin.visits.indexOf(g.visits)<0) bin.visits.push(g.visits)
             }
@@ -130,7 +134,8 @@ function prepare(report, key, bucket, from, to, grouping, blockSize, weeklyAncho
     while (last >= 0 && !bins[last].moves) last--
     const points = grouping === "week" && anchored ? bins : first < 0 ? [] : bins.slice(first,last+1)
     points.forEach(function(b,i) {
-        b.percent=b.moves ? 100*b.count/b.moves : null
+        const denominator = lapses ? b.eligible : b.moves
+        b.percent = denominator ? 100*b.count/denominator : null
         if (grouping === "games") b.time=day(b.to)
         b.order = i
         b.connect=i>0 && b.percent!==null && points[i-1].percent!==null
@@ -142,7 +147,7 @@ function prepare(report, key, bucket, from, to, grouping, blockSize, weeklyAncho
         games:dated.length,contributing:contributing.length,
         pending:dated.filter(function(g) {return !g.key && !g.different}).length,
         other:dated.filter(function(g) {return g.different || (g.key && !matches(g))}).length,
-        unassessed:dated.filter(function(g) {return matches(g) && !assessed(g)}).length}
+        unassessed:dated.filter(function(g) {return matches(g) && !eligible(g)}).length}
 }
 
 function summary(p, dateLimited) {

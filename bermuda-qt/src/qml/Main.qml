@@ -1256,6 +1256,8 @@ ApplicationWindow {
     property bool reviewFromHorrors: false
     HorrorsDialog {
         id: horrorsDialog
+        onClosed: if (personalReport.report.minimum_loss !== undefined && personalReport.report.minimum_loss !== threshold)
+                      personalReport.refresh()
         parent: Overlay.overlay
         projectPath: root.personalProjectPath
         onInvestigate: function(entry) {
@@ -1327,6 +1329,7 @@ ApplicationWindow {
 
     PersonalReportPanel {
         id: personalReport
+        minimumLoss: horrorsDialog.threshold
         visible: root.personalReportActive
         x: mainSplitView.x; y: mainSplitView.y
         width: mainSplitView.width; height: mainSplitView.height
@@ -1365,7 +1368,7 @@ ApplicationWindow {
             root.personalReportActive = false
             root.wholeGameReviewActive = true
         }
-        onOpenHorrors: horrorsDialog.open()
+        onOpenHorrors: function(ids) { horrorsDialog.showCollection(ids) }
         onOpenMoveMap: moveMapDialog.open()
         onCloseReport: { root.personalReportActive = false; root.showBrowserTab(1) }
         onBatchRequested: function(resume) {

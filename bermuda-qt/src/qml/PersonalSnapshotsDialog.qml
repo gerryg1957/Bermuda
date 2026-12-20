@@ -11,10 +11,16 @@ Dialog {
     rightPadding: 16
     id: dialog
     property string projectPath: ""
+    property int minimumLoss: 10
     readonly property var liveReport: parse(archiveModel.live_json, {})
     readonly property string liveError: archiveModel.live_error
     readonly property bool loadingAnalysis: archiveModel.busy
-    function refreshAnalysis(path) { projectPath = path; archiveModel.refresh(path) }
+    property bool refreshPending: false
+    function refreshAnalysis(path) {
+        projectPath = path
+        refreshPending = archiveModel.busy
+        if (!refreshPending) archiveModel.refresh(path)
+    }
     property var games: []
     property var archive: ({groups: [], snapshots: []})
     property var selectedIds: []
@@ -68,6 +74,7 @@ Dialog {
     standardButtons: Dialog.Close
     PersonalSnapshotModel {
         id: archiveModel
+        minimum_loss: dialog.minimumLoss
         onGames_jsonChanged: dialog.games = dialog.parse(games_json, [])
         onArchive_jsonChanged: {
             dialog.archive = dialog.parse(archive_json, {groups: [], snapshots: []})
@@ -83,6 +90,7 @@ Dialog {
                 dialog.creatingGroup = false
                 if (!error_message.length) tabs.currentIndex = 1
             }
+            if (!busy && dialog.refreshPending) dialog.refreshAnalysis(dialog.projectPath)
         }
         onReport_urlChanged: {
             if (report_url.toString().length && !Qt.openUrlExternally(report_url))

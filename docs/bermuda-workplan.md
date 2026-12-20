@@ -1383,7 +1383,17 @@ an interactive Flatpak check on the tester's installation before packaging.
 
 ## Report Card enhancement — Lapses
 
-Agreed 17 December 2026. Awaiting implementation.
+Agreed 17 December 2026. Implemented 20 December 2026 for review.
+
+The live card compares adjacent selections of equal size, with eligibility
+counted separately inside each. All games and explicit imports have no
+previous selection. The Chamber link restricts the list to current games
+with lapses. Existing threshold preferences are retained. Live Trends uses
+eligible games per interval and leaves gaps for missing evidence. Historical
+snapshots and exports remain unchanged.
+
+Checked with disposable Rust fixtures, live Trends JavaScript tests, Qt 6
+lint and a release desktop build. See [Lapses](my-games-report-card.md#lapses).
 
 Measure the frequency of games containing at least one exceptionally
 costly personal move, independently of general playing quality.
@@ -1405,7 +1415,7 @@ Keep this measure separate from the experimental Bermuda Quality Index.
 ## Outstanding presentation improvements
 
 - Apply the Trends convention of suppressing zero-count exceptions to
-  the Chamber of Horrors and Move Map where applicable.
+  Move Map where applicable. Chamber coverage updated 20 December 2026.
 - Prefer human-readable visit descriptions, for example:
   "1,029 visits (1,000 requested) · Japanese rules · Komi -5.5".
   Retain individual candidate visit counts in tooltips.

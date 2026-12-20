@@ -96,3 +96,19 @@ assert.equal(t.summary({games:0,undated:0},false),'No games selected.');
 assert.equal(t.summary({games:0,undated:2},true),'No games in this date range.\n2 undated games outside this count.');
 assert.equal(t.summary({error:'Invalid dates'},true),'');
 console.log('PASS: trend summaries and date-range totals');
+
+// One vote per assessed game, regardless of move count. No flag means unknown.
+const lapseReport={groups:[{key:'a',analysed:[
+    {...game(1,'2026-11-02',[0,0,0,2]),lapse:true},
+    {...game(2,'2026-11-03',[90,0,0,0]),lapse:false},
+    {...game(3,'2026-11-09',[0,0,0,1],false),lapse:true},
+    {...game(4,'2026-11-10',[0,0,0,0]),lapse:false},
+    game(5,'2026-11-11',[1,0,0,0]),
+    {...game(6,'2026-11-16',[1,0,0,0]),lapse:false}
+]}],pending:[{game_id:7,date:'2026-11-12'}]};
+const rates=mode=>Array.from(t.prepare(lapseReport,'a','lapses','','',mode,2).points,b=>b.percent);
+assert.deepStrictEqual(rates('week'),[50,null,0]);
+assert.deepStrictEqual(rates('each'),[100,0,0]);
+assert.deepStrictEqual(rates('games'),[50,0]);
+assert.deepStrictEqual(rates('month'),[100/3]);
+console.log('PASS: Lapses uses eligible games across all live intervals');

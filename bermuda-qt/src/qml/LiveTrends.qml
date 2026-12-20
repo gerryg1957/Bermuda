@@ -29,14 +29,15 @@ ColumnLayout {
     onGameOrderChanged: graph.requestPaint()
     readonly property string from: period.currentIndex === 5 ? fromDate.text : period.currentIndex === 4 ? "" : Live.startForMonths(today,[1,3,6,12][period.currentIndex])
     readonly property string to: period.currentIndex === 5 ? toDate.text : period.currentIndex === 4 ? "" : today
+    readonly property bool lapses: metric.currentIndex === 5
     readonly property var prepared: Live.prepare(report, selectedKeys,
-        Math.max(0, Math.min(metric.currentIndex, 3)), from, to, groupingMode, blockSize.value, weeklyAnchor, today)
+        lapses ? "lapses" : Math.max(0, Math.min(metric.currentIndex, 3)), from, to, groupingMode, blockSize.value, weeklyAnchor, today)
     readonly property var points: prepared.points
     readonly property bool allCategories: metric.currentIndex === 4
     readonly property var categoryColours: ["#32877d", "#6b93ae", "#b58a45", "#ab6262"]
     readonly property var categoryNames: [qsTr("Below 1 point"), qsTr("1–3 points"), qsTr("3–5 points"), qsTr("5+ points")]
     readonly property var series: (allCategories ? [0,1,2,3] : [Math.max(0, Math.min(metric.currentIndex, 3))]).map(function(bucket) {
-        return {bucket: bucket, points: Live.prepare(report, selectedKeys, bucket, from, to, groupingMode, blockSize.value, weeklyAnchor, today).points}
+        return {bucket: bucket, points: allCategories ? Live.prepare(report, selectedKeys, bucket, from, to, groupingMode, blockSize.value, weeklyAnchor, today).points : prepared.points}
     })
     onSeriesChanged: graph.requestPaint()
     function percentages(index) {
@@ -69,7 +70,7 @@ ColumnLayout {
     }
     RowLayout {
         Layout.fillWidth:true
-        ComboBox { id: metric; currentIndex: 4; objectName: "liveMetric"; Layout.fillWidth:true; Layout.minimumWidth: 0; model:[qsTr("Below 1 point — higher is generally better"),qsTr("1–3 points"),qsTr("3–5 points"),qsTr("5+ points — lower is generally better"), qsTr("All categories")] }
+        ComboBox { id: metric; currentIndex: 4; objectName: "liveMetric"; Layout.fillWidth:true; Layout.minimumWidth: 0; model:[qsTr("Below 1 point — higher is generally better"),qsTr("1–3 points"),qsTr("3–5 points"),qsTr("5+ points — lower is generally better"), qsTr("All categories"), qsTr("Lapses (%) — lower is better")] }
         ComboBox {
             visible: !view.compact
             id:setChoice; objectName: "liveAnalysis"; Layout.fillWidth:true; model:view.sets; textRole:"label"
@@ -103,7 +104,7 @@ ColumnLayout {
                         ctx.beginPath(); ctx.moveTo(0,9); ctx.lineTo(30,9); ctx.stroke()
                     }
                 }
-                Label { text: view.categoryNames[modelData.bucket] }
+                Label { text: view.lapses ? qsTr("Games with a lapse (≥ %1 pts) · lower is better").arg(view.report.minimum_loss || "—") : view.categoryNames[modelData.bucket] }
             }
         }
     }
@@ -183,7 +184,7 @@ ColumnLayout {
         text: (view.gameOrder ? qsTr("Games are equally spaced in date order; games on the same date use a stable order, not their unknown playing times.")
             : view.groupingMode === "each" ? qsTr("Points use game dates. Games on the same date can overlap; choose Game order to spread them out.")
             : qsTr("Weekly/monthly points mark the period start. Hollow circles mark the unfinished week; gaps have no assessed moves. Blocks end on their last game date."))
-            + " " + qsTr("Percentages use assessed personal moves, from complete analyses. Opponents, colour and handicap can affect the trend.")
+            + " " + (view.lapses ? qsTr("Each complete game with assessed personal moves counts once.") : qsTr("Percentages use assessed personal moves, from complete analyses. Opponents, colour and handicap can affect the trend."))
         Layout.fillWidth:true; wrapMode:Text.Wrap
     }
     ScrollView {
@@ -202,8 +203,13 @@ ColumnLayout {
                         Label { text: (index+1)+". "+modelData.name+(modelData.unfinished ? qsTr(" · unfinished week") : "")+" · "+(view.allCategories ? qsTr("All categories") : modelData.percent===null ? qsTr("No assessed moves") : modelData.percent.toFixed(1)+"%"); font.bold:true; wrapMode:Text.Wrap; Layout.fillWidth:true }
                         Label { visible: view.allCategories; text: view.percentages(index); wrapMode: Text.Wrap; Layout.fillWidth: true }
                         Label {
-                            text: modelData.from+" – "+modelData.to+" · "+qsTr("%1 games · %2 complete, %3 partial · %4 assessed moves · %5 awaiting analysis, %6 with other settings")
-                                .arg(modelData.games.length).arg(modelData.complete).arg(modelData.partial).arg(modelData.moves).arg(modelData.pending).arg(modelData.other)
+                            text: [modelData.from+" – "+modelData.to,
+                                   view.lapses && modelData.eligible ? qsTr("Games with a lapse: %1 of %2 eligible").arg(modelData.count).arg(modelData.eligible) : "",
+                                   modelData.complete ? qsTr("%1 complete").arg(modelData.complete) : "",
+                                   modelData.partial ? qsTr("%1 partial").arg(modelData.partial) : "",
+                                   modelData.moves ? qsTr("%1 assessed moves").arg(modelData.moves) : "",
+                                   modelData.pending ? qsTr("%1 awaiting analysis").arg(modelData.pending) : "",
+                                   modelData.other ? qsTr("%1 with other settings").arg(modelData.other) : ""].filter(Boolean).join(" · ")
                             wrapMode:Text.Wrap; Layout.fillWidth:true
                         }
                         Button { text: checked ? qsTr("Hide games") : qsTr("Show games"); checkable:true; onToggled: gameNames.visible=checked }
