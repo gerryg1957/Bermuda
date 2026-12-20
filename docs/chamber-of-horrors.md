@@ -40,6 +40,8 @@ not carry these markers automatically.
 
 Print / save PDF opens a generated HTML copy of the displayed collection in the
 browser; use its Print / Save as PDF control. It does not add a weekly snapshot.
+Before sharing a PDF, check the browser print preview for headers or footers
+containing the local file URL and disable them if present. Player names remain visible.
 These exports remain in the personal project's cache/chamber-of-horrors folder.
 
 The Report card is a compact summary: scope, analysis coverage and loss-category bars.

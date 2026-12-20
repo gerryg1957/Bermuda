@@ -27,7 +27,7 @@ An open finding is not an approved change or evidence of actual data loss.
 | Reject main-line setup edits in catalogue imports | P1-09 | Accepted |
 | Reject multi-game SGF collections in catalogue imports | P1-10 | Accepted |
 | Keep Chamber review markers with the original game history | P1-11 | Accepted |
-| Review export privacy | P1-15 | Open |
+| Review export privacy | P1-15 | Accepted |
 | Identify remote KataGo analysis reliably | P1-16 | Accepted |
 | Allow startup after a database open failure | P1-12 | Accepted |
 | Retire OGS receipts on occurrence removal | P1-08 | Verified |
@@ -40,6 +40,20 @@ Keep BQI research separate. No replacement calculation or retrospective
 rescoring has been approved. The existing packaging hold remains in force.
 
 ## Latest workflow update
+
+20 December 2026 — P1-15 accepted and implemented for review.
+[Snapshot reports](my-games-snapshots.md#sharing-reports) previously embedded
+whole saved runs, including source paths and nested provenance. The visible
+engine record could disclose remote names. HTML and downloaded JSON now
+select analytical fields for both original searches and refinements. Native
+PDF and Chamber exports already select presentation fields. Stored evidence
+and previously exported copies remain unchanged.
+
+All 15 focused snapshot, HTML and Chamber tests passed, including disposable
+privacy fixtures and decoded SGF and JSON checks. An offscreen native PDF
+check covered text, metadata and attachments. Qt 6 lint, release desktop
+build and diff checks passed with existing lint and unused import warnings.
+Browser print headers and footers remain under browser control.
 
 20 December 2026 — P1-11 accepted and implemented for review.
 [Chamber of Horrors](chamber-of-horrors.md) now identifies reviewed moves

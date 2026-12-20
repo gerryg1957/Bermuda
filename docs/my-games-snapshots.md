@@ -36,7 +36,7 @@ Twenty is only the initial live-report default, not a required sample size.
    what is included in the printout.
 
 The diagram ring marks the move actually played, not an engine recommendation.
-SGF and complete analysis JSON downloads on the game pages provide the preserved
+SGF and analysis JSON downloads on the game pages provide the preserved
 main line and evidence, including candidates and deeper investigations. The
 browser report is read-only; it does not replace Bermuda's interactive live
 review or start analysis. The **Saved comparisons** tab compares preserved move-cost distributions. Interpretation of
@@ -50,6 +50,24 @@ Partial runs remain frozen for inspection and coverage, with only complete
 eligible runs contributing to comparative totals. Other runs remain available
 in Review. Older snapshots retain their original counts, settings keys and
 export interpretation.
+
+## Sharing reports
+
+HTML files include all game pages and downloads even when those sections are
+hidden. Player names, dates, results, game records and report labels remain
+visible to recipients. Check the names and labels before sharing.
+
+The JSON download includes moves, rules, komi, visit budgets, position results,
+candidates and deeper searches. It keeps analysis dates, policy, score
+perspective, Bermuda version and, when available, numeric KataGo releases and
+SHA-256 fingerprints. The report omits file locations, configuration text,
+remote names and connection details, engine diagnostics and recovery metadata.
+Use the project backup for full provenance and recovery.
+
+Regenerate older exports before sharing them. Existing copies may still
+contain private details. The native PDF contains a summary without downloads.
+When printing through a browser, check the preview and turn off browser
+headers and footers if they include the local file URL.
 
 ## Storage and retention
 

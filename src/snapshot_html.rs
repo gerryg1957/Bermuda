@@ -1,4 +1,5 @@
 //! Self-contained, offline report. User/engine text is always HTML-escaped.
+mod analysis;
 use crate::{Board, Colour, game_analysis::GameAnalysis, personal_snapshots::Snapshot};
 use anyhow::Result;
 use std::fmt::Write;
@@ -247,7 +248,21 @@ body{font:16px/1.5 system-ui,sans-serif;color:#202e35;max-width:1050px;margin:32
         } else {
             out.push_str("<p>This game is excluded from personal statistics because your colour was not identified when the group was saved.</p>");
         }
-        write!(out,"<h3>Analysis record</h3><p>Run: {} · original analysis created {}<br>Bermuda {} · policy {}</p><pre>{}\nScore perspective: {}</pre><p class=no-print><a download=\"analysis-{}.json\" href=\"data:application/json,{}\">Download preserved analysis, including candidates (JSON)</a></p></section>",escape(&run.run_id),timestamp(run.provenance.created_at),escape(&run.provenance.bermuda_version),run.provenance.policy,escape(&run.provenance.engine_record()),escape(&run.provenance.score_perspective),m.game_id,download(&serde_json::to_string_pretty(run)?)).unwrap();
+        let provenance = analysis::ReportProvenance::new(&run.provenance);
+        write!(
+            out,
+            r#"<h3>Analysis record</h3><p>Run: {} · original analysis created {}<br>Bermuda {} · policy {}</p><pre>{}
+Score perspective: {}</pre><p class=no-print><a download="analysis-{}.json" href="data:application/json,{}">Download analysis, including candidates (JSON)</a></p></section>"#,
+            analysis::run_id(run).unwrap_or("unavailable"),
+            timestamp(run.provenance.created_at),
+            escape(&run.provenance.bermuda_version),
+            run.provenance.policy,
+            escape(&provenance.engine_record()),
+            escape(&run.provenance.score_perspective),
+            m.game_id,
+            download(&analysis::download_json(run, &provenance)?)
+        )
+        .unwrap();
     }
     out.push_str("</div></body></html>");
     Ok(out)

@@ -894,6 +894,103 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn report_downloads_keep_analysis_without_private_run_metadata() -> Result<()> {
+        use crate::game_analysis::{CandidateRefinement, CatalogueReference, RemoteEngine};
+
+        fn attachment(html: &str, mime: &str) -> String {
+            let (_, tail) = html.split_once(&format!("href=\"data:{mime},")).unwrap();
+            let encoded = tail.split_once('"').unwrap().0;
+            let bytes = encoded.strip_prefix('%').unwrap().split('%')
+                .map(|hex| u8::from_str_radix(hex, 16).unwrap()).collect();
+            String::from_utf8(bytes).unwrap()
+        }
+
+        let temp = tempfile::tempdir()?;
+        let project = crate::project_manager::ProjectManager::new()
+            .create("Personal", temp.path().join("p"))?;
+        let id = import(&project, "/home/PRIVATE/source.sgf",
+            "(;SZ[19]PB[me]PW[Guest]DT[2026-10-01]RE[B+R];B[aa];W[bb])")?;
+        identify(&project)?;
+        let store = SnapshotStore::open(&project)?;
+        let group = store.create_group(&project, "October", &[id])?;
+        let path = temp.path().join("analysis.sqlite3");
+        let analysis = AnalysisStore::open(&path)?;
+        let mut saved = run(&project, id)?;
+        saved.title = "/home/PRIVATE/game.sgf".into();
+        let p = &mut saved.provenance;
+        p.executable = "/opt/PRIVATE/bin/katago".into();
+        p.network = "/home/PRIVATE/model.bin".into();
+        p.network_sha256 = "ab".repeat(32);
+        p.config = "/home/PRIVATE/analysis.cfg\ntoken=PRIVATE".into();
+        p.origin.catalogue = Some(CatalogueReference {
+            project_path: "/home/PRIVATE/project".into(), game_id: id,
+        });
+        p.origin.study_path = Some("/home/PRIVATE/study".into());
+        p.origin.original_sgf_path = Some("/home/PRIVATE/source.sgf".into());
+        let mut saved = analysis.restore(saved)?;
+        append(&analysis, &mut saved, 1.0, 0.7)?;
+        append(&analysis, &mut saved, 0.0, 0.5)?;
+        append(&analysis, &mut saved, 0.0, 0.5)?;
+        let first = store.capture(group, "Baseline", &path)?;
+        let mut snapshot = store.snapshot(first)?;
+        let frozen = serde_json::to_string(&snapshot)?;
+        assert!(frozen.contains("token=PRIVATE"));
+        assert!(!store.pdf_data(first)?.to_string().contains("PRIVATE"));
+        let options = crate::horrors::Options { limit: 1, ..Default::default() };
+        let chamber = crate::horrors::html(&crate::horrors::build(&project, &path, &options)?);
+        assert!(chamber.contains("Guest") && chamber.contains("Visit budget: 200"));
+        assert!(!chamber.contains("PRIVATE"));
+        let file = temp.path().join("report.html");
+        store.export_html(first, &file)?;
+        let local = std::fs::read_to_string(file)?;
+        assert!(local.contains(&"ab".repeat(32)));
+        assert_eq!(serde_json::to_string(&store.snapshot(first)?)?, frozen);
+
+        // Also exercise remote and nested provenance without starting an engine.
+        let run = snapshot.runs[0].as_mut().unwrap();
+        run.run_id = "PRIVATE-id".into();
+        run.request.id = "PRIVATE-request".into();
+        let candidate = crate::AnalysisCandidate {
+            vertex: run.request.moves[0].vertex, visits: 73, score_lead: 1.0,
+            win_rate: 0.7, principal_variation: vec![run.request.moves[1].vertex],
+        };
+        run.results[0].id = "PRIVATE-response".into();
+        run.results[0].warnings.push("PRIVATE diagnostic".into());
+        run.results[0].candidates.push(candidate.clone());
+        run.refinements.push(CandidateRefinement {
+            turn: 0, candidate, provenance: run.provenance.clone(),
+        });
+        run.provenance.remote = Some(RemoteEngine {
+            name: "user@PRIVATE.example".into(),
+            identity: json!({"endpoint":"ssh://PRIVATE", "network_sha256":"/PRIVATE/model",
+                "analysis_config_sha256":"token=PRIVATE"}).as_object().cloned(),
+        });
+        run.provenance.katago_version = Some("1.18.1".into());
+        let remote = crate::snapshot_html::render(first, &snapshot)?;
+        assert!(remote.contains("KataGo version: 1.18.1"));
+        for html in [&local, &remote] {
+            let sgf = attachment(html, "application/x-go-sgf");
+            let data = attachment(html, "application/json");
+            for content in [html, &sgf, &data] {
+                assert!(!content.contains("PRIVATE"));
+            }
+            assert!(sgf.contains("PW[Guest]") && sgf.contains(";B[aa];W[bb]"));
+            assert!(html.contains("2026-10-01") && html.contains("B+R"));
+            let record: Value = serde_json::from_str(&data)?;
+            assert_eq!(record["request"]["moves"].as_array().unwrap().len(), 2);
+            assert_eq!(record["request"]["max_visits"], 200);
+            assert_eq!(record["request"]["rules"], "japanese");
+            assert_eq!(record["results"][0]["visits"], 200);
+            assert_eq!(record["results"][0]["win_rate"], 0.7);
+        }
+        let record: Value = serde_json::from_str(&attachment(&remote, "application/json"))?;
+        assert_eq!(record["results"][0]["candidates"][0]["visits"], 73);
+        assert_eq!(record["refinements"][0]["candidate"]["visits"], 73);
+        assert_eq!(record["refinements"][0]["provenance"]["network_sha256"], "ab".repeat(32));
+        Ok(())
+    }
+
+    #[test]
     fn changing_the_standard_preserves_snapshots_and_exports_escape_user_text() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let project = crate::project_manager::ProjectManager::new()
