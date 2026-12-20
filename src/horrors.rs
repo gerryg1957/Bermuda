@@ -49,6 +49,8 @@ pub fn build(project: &Project, analysis: &Path, options: &Options) -> Result<Va
         games += 1;
         let Some(run) = run else { if meta["different"] == true { different += 1; } else { pending += 1; } continue; };
         if !run.complete() { partial += 1; continue; }
+        // Older runs may lack provenance hashes, but still contain the full history.
+        let game_hash = crate::canonical_hash_hex_for_analysis(&run.request)?;
         for d in run.decisions() {
             if d["player"] != meta["colour"] { continue; }
             let loss = d["estimated_loss"].as_f64().unwrap_or(0.0);
@@ -56,8 +58,8 @@ pub fn build(project: &Project, analysis: &Path, options: &Options) -> Result<Va
             if !loss.is_finite() || !win.is_finite() || loss < options.min_loss || (if options.by_win { win <= 0.0 } else { loss <= 0.0 }) { continue; }
             let turn = d["move"].as_u64().unwrap_or(0) as usize;
             if turn == 0 { continue; }
-            // Stable across reanalysis; personal catalogue IDs are canonical.
-            let key = format!("{}:{turn}", meta["game_id"]);
+            // Legacy row-ID keys cannot identify the original game after ID reuse.
+            let key = format!("canonical:{game_hash}:{turn}");
             if options.hidden.contains(&key) { continue; }
             let mut entry = meta.clone();
             for (k,v) in d.as_object().unwrap() { entry[k] = v.clone(); }
@@ -143,27 +145,12 @@ pub fn html(report: &Value) -> String {
 mod tests {
     use super::*;
     use crate::{Colour, AnalysisRequest, AnalysisResult, game_analysis::{AnalysisStore, GameAnalysis, Provenance}};
-    #[test]
-    fn collection_uses_personal_saved_moves_filters_dates_and_keeps_review_keys() -> Result<()> {
-        let temp = tempfile::tempdir()?;
-        let project = crate::project_manager::ProjectManager::new().create("Personal", temp.path().join("p"))?;
-        let path = temp.path().join("analysis.sqlite3");
-        let mut options = Options { limit:20, one_per_game:true, ..Options::default() };
-        assert_eq!(build(&project,&path,&options)?["needs_names"],true);
-        let record = crate::extract_main_variation(&crate::parse_collection(
-            b"(;SZ[19]PB[me]PW[other]BR[7k]WR[6k]DT[2026-11-20];B[aa];W[bb];B[cc])")?)?;
-        project.importer()?.import_record("Test","1","one",&record)?;
-        let db = crate::database::open(&project.database_root())?;
-        let source: i64 = db.query_row("SELECT id FROM sources WHERE name='Test'",[],|r|r.get(0))?;
-        let id: i64 = db.query_row("SELECT id FROM games",[],|r|r.get(0))?;
-        project.player_directory()?.save_my_names(None,"Me",&[(source,"me".into())])?;
-        assert_eq!(build(&project,&path,&options)?["pending"],1);
-        assert!(!path.exists());
+
+    fn save_analysis(project: &Project, id: i64, store: &AnalysisStore, run_id: &str) -> Result<GameAnalysis> {
         let states = project.game_store()?.positions(id)?;
         let pos = crate::analysis_position_from_states(&states,states.len()-1)?;
-        let store = AnalysisStore::open(&path)?;
         let mut run = store.restore(GameAnalysis {
-            run_id:"old".into(), title:"test".into(), focus_turn:None,
+            run_id:run_id.into(), title:"test".into(), focus_turn:None,
             request:AnalysisRequest { id:"test".into(),board_size:pos.board_size,initial_stones:pos.initial_stones,
                 initial_player:pos.initial_player,moves:pos.moves,rules:"japanese".into(),komi:6.5,max_visits:200 },
             provenance:Provenance {policy:1,bermuda_version:"test".into(),executable:"missing".into(),engine_sha256:"old".into(),
@@ -185,6 +172,80 @@ mod tests {
             }
             store.save_position(&run,&result)?;run.results.push(result);
         }
+        Ok(run)
+    }
+
+    #[test]
+    fn review_follows_history_across_id_reuse_and_reimport() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let project = crate::project_manager::ProjectManager::new().create("Personal", temp.path().join("p"))?;
+        let path = temp.path().join("analysis.sqlite3");
+        let store = AnalysisStore::open(&path)?;
+        let db = crate::database::open(&project.database_root())?;
+        let import = |name: &str, last: &str| -> Result<i64> {
+            let sgf = format!("(;SZ[19]PB[me]PW[other];B[aa];W[bb];B[{last}])");
+            let record = crate::extract_main_variation(&crate::parse_collection(sgf.as_bytes())?)?;
+            match project.importer()?.import_record("Test", "1", name, &record)? {
+                crate::importer::ImportOutcome::Imported { game_id, .. } => Ok(game_id),
+                other => anyhow::bail!("Expected a newly imported game, got {other:?}"),
+            }
+        };
+        let id = import("original", "cc")?;
+        let (source, occurrence) = db.query_row("SELECT source_id, id FROM game_sources", [],
+            |r| Ok((r.get(0)?, r.get(1)?)))?;
+        project.player_directory()?.save_my_names(None, "Me", &[(source, "me".into())])?;
+        save_analysis(&project, id, &store, "original")?;
+
+        let mut options = Options { limit: 20, hidden: vec![format!("{id}:1")], ..Default::default() };
+        let original = build(&project, &path, &options)?;
+        let first = &original["entries"][0];
+        assert_eq!(first["move"], 1); // Ambiguous legacy marker is inert.
+        let key = first["key"].as_str().unwrap().to_owned();
+        let hash: String = db.query_row("SELECT lower(hex(canonical_hash)) FROM games", [], |r| r.get(0))?;
+        assert_eq!(key, format!("canonical:{hash}:1"));
+        options.hidden.push(key.clone());
+        assert_eq!(build(&project, &path, &options)?["entries"][0]["move"], 3);
+
+        crate::personal_game_removal::remove(&project, occurrence)?;
+        let replacement = import("replacement", "dd")?;
+        assert_eq!(replacement, id);
+        save_analysis(&project, replacement, &store, "replacement")?;
+        let other = build(&project, &path, &options)?;
+        assert_eq!(other["entries"][0]["move"], 1);
+        assert_ne!(other["entries"][0]["key"], key);
+
+        let reimport = import("reimport", "cc")?;
+        assert_ne!(reimport, id);
+        let hidden = build(&project, &path, &options)?;
+        let entries = hidden["entries"].as_array().unwrap();
+        assert_eq!(entries.len(), 3);
+        assert!(entries.iter().all(|e| e["game_id"] != reimport || e["move"] != 1));
+
+        options.hidden.pop(); // Uncheck Reviewed, leaving the legacy key in settings.
+        let visible = build(&project, &path, &options)?;
+        assert!(visible["entries"].as_array().unwrap().iter().any(|e|
+            e["game_id"] == reimport && e["move"] == 1 && e["key"] == key));
+        Ok(())
+    }
+
+    #[test]
+    fn collection_uses_personal_saved_moves_filters_dates_and_keeps_review_keys() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let project = crate::project_manager::ProjectManager::new().create("Personal", temp.path().join("p"))?;
+        let path = temp.path().join("analysis.sqlite3");
+        let mut options = Options { limit:20, one_per_game:true, ..Options::default() };
+        assert_eq!(build(&project,&path,&options)?["needs_names"],true);
+        let record = crate::extract_main_variation(&crate::parse_collection(
+            b"(;SZ[19]PB[me]PW[other]BR[7k]WR[6k]DT[2026-11-20];B[aa];W[bb];B[cc])")?)?;
+        project.importer()?.import_record("Test","1","one",&record)?;
+        let db = crate::database::open(&project.database_root())?;
+        let source: i64 = db.query_row("SELECT id FROM sources WHERE name='Test'",[],|r|r.get(0))?;
+        let id: i64 = db.query_row("SELECT id FROM games",[],|r|r.get(0))?;
+        project.player_directory()?.save_my_names(None,"Me",&[(source,"me".into())])?;
+        assert_eq!(build(&project,&path,&options)?["pending"],1);
+        assert!(!path.exists());
+        let store = AnalysisStore::open(&path)?;
+        let mut run = save_analysis(&project, id, &store, "old")?;
         let report=build(&project,&path,&options)?;
         assert_eq!(report["entries"].as_array().unwrap().len(),1);
         assert_eq!(report["entries"][0]["move"],1); // Excludes opponent's larger loss.

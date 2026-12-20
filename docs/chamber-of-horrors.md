@@ -25,8 +25,16 @@ deeper-analysis and save-to-study controls. Return to Chamber of Horrors
 reopens the collection at your previous scroll position without rebuilding it.
 
 Reviewed is a personal flag, stored separately from the analyses in moyodb.ini.
-It is keyed by personal project path, canonical game ID and move number, so
-reanalysis keeps it. Uncheck Reviewed to undo it. Hide reviewed takes effect on
+Each marker uses the personal project path, canonical game hash and move number.
+The hash covers board size, starting position and the full move sequence.
+Reanalysis and reimporting the same history under a new database ID keep
+the marker. A different game that reuses the ID starts unreviewed.
+
+Older markers recorded only the project path, database ID and move number.
+They remain in moyodb.ini but cannot reliably identify the original game.
+Mark those moves again to include them in Hide reviewed.
+
+Uncheck Reviewed to undo it. Hide reviewed takes effect on
 Update collection and on reopening. Moving a project to a different path does
 not carry these markers automatically.
 

@@ -26,7 +26,8 @@ An open finding is not an approved change or evidence of actual data loss.
 | Detect changed content at an existing source locator | P1-07 | Open |
 | Reject main-line setup edits in catalogue imports | P1-09 | Accepted |
 | Reject multi-game SGF collections in catalogue imports | P1-10 | Accepted |
-| Review imports, catalogue identity and export privacy | P1-11, P1-15 | Open |
+| Keep Chamber review markers with the original game history | P1-11 | Accepted |
+| Review export privacy | P1-15 | Open |
 | Identify remote KataGo analysis reliably | P1-16 | Accepted |
 | Allow startup after a database open failure | P1-12 | Accepted |
 | Retire OGS receipts on occurrence removal | P1-08 | Verified |
@@ -39,6 +40,18 @@ Keep BQI research separate. No replacement calculation or retrospective
 rescoring has been approved. The existing packaging hold remains in force.
 
 ## Latest workflow update
+
+20 December 2026 — P1-11 accepted and implemented for review.
+[Chamber of Horrors](chamber-of-horrors.md) now identifies reviewed moves
+by project path, canonical hash of the saved game history and move number.
+SQLite can reuse a deleted game's ID. Older settings contain no independent
+record of the original history, so those markers remain stored but inactive.
+
+Disposable Chamber tests passed for ID reuse, reimport, legacy keys and
+hiding or restoring individual moves. An offscreen Qt test with a stub model
+checked marking, unmarking and Hide reviewed. Qt 6 lint, the release desktop
+build and diff checks passed. Lint reported unresolved application imports
+and unqualified access. The build warned about an unused import.
 
 20 December 2026 — P1-16 accepted and implemented for review. A forwarder
 name could survive a network change, and two missing configuration hashes
