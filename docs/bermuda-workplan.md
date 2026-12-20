@@ -20,7 +20,8 @@ An open finding is not an approved change or evidence of actual data loss.
 | Check managed move-file paths | P0-04 | Open |
 | Review atomic import publication | P0-05 | Accepted |
 | Select standard evidence and check requested batch settings | P1-04, P1-05 | Accepted |
-| Check thresholds, candidate choices and interpretation | P1-01 to P1-03, P1-13 | Open |
+| Check thresholds and interpretation | P1-01, P1-02, P1-13 | Open |
+| Identify KataGo’s preferred move consistently | P1-03 | Accepted |
 | Distinguish requested, root and candidate visits | P1-06 | Accepted |
 | Validate individual candidate evidence | P1-14 | Accepted |
 | Detect changed content at an existing source locator | P1-07 | Open |
@@ -40,6 +41,21 @@ Keep BQI research separate. No replacement calculation or retrospective
 rescoring has been approved. The existing packaging hold remains in force.
 
 ## Latest workflow update
+
+20 December 2026 — P1-03 accepted and implemented for review. Review and
+focused replies used visit counts with different tie rules while other views
+used array order. [Recommendation selection](whole-game-analysis.md#candidate-ordering)
+now uses the unique validated `moveInfos.order` zero. Missing or ambiguous
+leaders stay unavailable across reloads. Historical unranked arrays preserved
+engine order, so only an intact original first entry serves as a fallback.
+Refinements leave the original preference and candidate visits intact.
+No migration, scoring, run selection or budget changes.
+
+56 focused library tests and the Qt remote-forwarder test passed with
+disposable fixtures. A JavaScript check covered Review’s top-five boundary,
+missing recommendations, refinements and trials. Qt 6 lint, release desktop
+build and diff checks passed with application import and unused import
+warnings. No live engine or interactive acceptance test was run.
 
 20 December 2026 — P1-15 accepted and implemented for review.
 [Snapshot reports](my-games-snapshots.md#sharing-reports) previously embedded

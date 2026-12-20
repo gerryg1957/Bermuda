@@ -951,7 +951,7 @@ mod tests {
         run.run_id = "PRIVATE-id".into();
         run.request.id = "PRIVATE-request".into();
         let candidate = crate::AnalysisCandidate {
-            vertex: run.request.moves[0].vertex, visits: 73, score_lead: 1.0,
+            order: None, vertex: run.request.moves[0].vertex, visits: 73, score_lead: 1.0,
             win_rate: 0.7, principal_variation: vec![run.request.moves[1].vertex],
         };
         run.results[0].id = "PRIVATE-response".into();

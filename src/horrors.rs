@@ -73,7 +73,7 @@ pub fn build(project: &Project, analysis: &Path, options: &Options) -> Result<Va
                 .expect("decisions require a preceding position");
             let played = before.candidates.iter().find(|c| c.vertex == run.request.moves[turn-1].vertex);
             crate::personal_report::move_visits(&mut entry, run.request.max_visits, before, played);
-            let best = before.first_candidate().map(|c| c.vertex);
+            let best = before.preferred_candidate().map(|c| c.vertex);
             entry["best"] = json!(best.as_ref().map(vertex));
             entry["best_vertex"] = json!(best);
             entries.push(entry);
@@ -163,7 +163,7 @@ mod tests {
                 score_lead:score,win_rate:0.7-turn as f64*0.1,visits:200,candidates:vec![],is_during_search:false,warnings:vec![]};
             if turn == 0 {
                 let good = crate::AnalysisCandidate {
-                    vertex: run.request.moves[0].vertex, visits: 1, score_lead: 0.0,
+                    order: None, vertex: run.request.moves[0].vertex, visits: 1, score_lead: 0.0,
                     win_rate: 0.7, principal_variation: vec![],
                 };
                 result.candidates = vec![crate::AnalysisCandidate {
@@ -295,7 +295,7 @@ mod tests {
         assert_eq!(empty_map["entries"].as_array().unwrap().len(), 0);
         let mut before = run.results[0].clone();
         before.candidates = vec![crate::katago::AnalysisCandidate {
-            vertex: run.request.moves[0].vertex, visits:200, score_lead:0.0,
+            order: None, vertex: run.request.moves[0].vertex, visits:200, score_lead:0.0,
             win_rate:0.7, principal_variation:vec![],
         }];
         let mut after = run.results[1].clone();
@@ -306,13 +306,17 @@ mod tests {
         map_results[2].visits = 143;
         map_results[3].visits = 181;
         let played = crate::AnalysisCandidate {
-            vertex: run.request.moves[2].vertex, visits: 7, score_lead: 7.0,
+            order: Some(1), vertex: run.request.moves[2].vertex, visits: 7, score_lead: 7.0,
             win_rate: 0.4, principal_variation: vec![],
         };
         map_results[2].candidates = vec![crate::AnalysisCandidate {
             vertex: AnalysisVertex::Point(crate::katago::AnalysisPoint { x: 5, y: 5 }),
-            visits: 89, score_lead: 10.0, ..played.clone()
+            order: Some(0), visits: 89, score_lead: 10.0, ..played.clone()
         }, played];
+        map_results[2].candidates.insert(0, crate::AnalysisCandidate {
+            order: Some(2), vertex: AnalysisVertex::Pass, visits: 100,
+            score_lead: 12.0, win_rate: 0.9, principal_variation: vec![],
+        });
         run.provenance.engine_sha256 = "old".into();
         run.request.max_visits = 200;
         run.run_id = "map".into(); run.provenance.created_at = 3;

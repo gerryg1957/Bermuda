@@ -615,12 +615,12 @@ fn candidate_request(run: &GameAnalysis, turn: u32, vertex: crate::katago::Analy
 fn candidate_from_reply(turn: u32, vertex: crate::katago::AnalysisVertex, result: &AnalysisResult,
     provenance: Provenance) -> CandidateRefinement {
     let mut line = vec![vertex];
-    if !result.missing_preferences.reply && let Some(reply) = result.candidates.iter().max_by_key(|c| c.visits) {
+    if let Some(reply) = result.preferred_candidate() {
         if reply.principal_variation.is_empty() { line.push(reply.vertex); }
         else { line.extend_from_slice(&reply.principal_variation); }
     }
     CandidateRefinement { turn, provenance, candidate: crate::katago::AnalysisCandidate {
-        vertex, visits: result.visits, score_lead: result.score_lead, win_rate: result.win_rate,
+        order: None, vertex, visits: result.visits, score_lead: result.score_lead, win_rate: result.win_rate,
         principal_variation: line,
     }}
 }
@@ -850,7 +850,7 @@ pub(crate) mod tests {
         AnalysisResult { missing_preferences: Default::default(), id: "test".into(), turn_number: turn, current_player: if turn % 2 == 0 { Colour::Black } else { Colour::White }, score_lead: score, win_rate: 0.5, visits: 10, candidates: vec![], is_during_search: false, warnings: vec![] }
     }
     fn pass_candidate() -> crate::katago::AnalysisCandidate {
-        crate::katago::AnalysisCandidate { vertex: AnalysisVertex::Pass, visits: 1,
+        crate::katago::AnalysisCandidate { order: None, vertex: AnalysisVertex::Pass, visits: 1,
             score_lead: -2.0, win_rate: 0.4, principal_variation: vec![AnalysisVertex::Pass] }
     }
     #[test]
@@ -882,7 +882,7 @@ pub(crate) mod tests {
         first.candidates = vec![invalid, pass_candidate()];
         store.checkpoint_reply(&mut run, &mut pending, Some(first))?;
         let reply = &run.results[1];
-        assert!(reply.first_candidate().is_none() && reply.missing_preferences.review);
+        assert!(reply.preferred_candidate().is_none());
         let refinement = candidate_from_reply(0, point(0), reply, run.provenance.clone());
         assert_eq!(refinement.candidate.principal_variation, [point(0)]);
         store.save_candidate(&run, &refinement)?;
@@ -894,7 +894,7 @@ pub(crate) mod tests {
         let loaded = store.load(&run.run_id)?;
         assert_eq!(loaded.results, run.results);
         assert_eq!(loaded.results[0].candidates, [pass_candidate()]);
-        assert!(loaded.results[0].first_candidate().is_none());
+        assert!(loaded.results[0].preferred_candidate().is_none());
         assert_eq!(loaded.refinements.len(), 1);
         assert_eq!(loaded.refinements[0].candidate, refinement.candidate);
         let stored: String = store.db.query_row("SELECT result FROM analysis_positions WHERE turn=1", [], |r| r.get(0))?;
@@ -1112,7 +1112,7 @@ for line in sys.stdin:
  r=json.loads(line)
  if r.get('action'): continue
  with open('candidate-request.json','w') as f: json.dump(r,f)
- print(json.dumps({'id':r['id'],'turnNumber':len(r['moves']),'isDuringSearch':False,'rootInfo':{'currentPlayer':'B','visits':r['maxVisits'],'scoreLead':6,'winrate':0.8},'moveInfos':[{'move':'D4','visits':r['maxVisits'],'scoreLead':6,'winrate':0.8,'pv':['D4','pass']}]}),flush=True)
+ print(json.dumps({'id':r['id'],'turnNumber':len(r['moves']),'isDuringSearch':False,'rootInfo':{'currentPlayer':'B','visits':r['maxVisits'],'scoreLead':6,'winrate':0.8},'moveInfos':[{'move':'D4','order':0,'visits':r['maxVisits'],'scoreLead':6,'winrate':0.8,'pv':['D4','pass']}]}),flush=True)
 "#)?;
         std::fs::set_permissions(&config.executable, std::fs::Permissions::from_mode(0o755))?;
         let stop = AtomicBool::new(false);

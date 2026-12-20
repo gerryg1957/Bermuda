@@ -267,8 +267,15 @@ candidate available as a single move.
 Saved positions, pending replies, focused investigations and snapshot runs
 are checked in memory. A focused record must match its stored turn and vertex
 and have a corresponding position. Loading leaves the source rows unchanged.
-New results can carry optional `missing_preferences` flags to distinguish a
-filtered leader from an intact list after reopening. See
+
+Bermuda retains each valid nonnegative integer `moveInfos.order` in the
+candidate's `order` field. It counts zero ranks before filtering so a broken
+second zero cannot leave an apparently unique recommendation. A missing,
+malformed, duplicated or rejected leader leaves the preference unavailable.
+The saved `missing_preferences.unavailable` flag prevents fallback after
+reopening, even if no rank survived. Local engines and remote forwarders
+use the same rules. Replies without ranks still supply estimates and
+investigable moves. See
 [Review and candidate ordering](whole-game-analysis.md#candidate-ordering).
 
 ## Analysis queue

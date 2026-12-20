@@ -187,13 +187,13 @@ Frame {
         function rank(c) { return c.ranking_visits === undefined ? c.visits : c.ranking_visits }
         const engine = all.filter(function(c) { return !c.user_move }).sort(function(a,b) { return rank(b) - rank(a) || a.sourceIndex - b.sourceIndex })
         const primary = engine.slice(0,5)
-        const extra = engine.slice(5).filter(function(c) { return c.focused })
+        const preferred = currentResult.preferred_index
+        const extra = engine.slice(5).filter(function(c) { return c.focused || c.sourceIndex === preferred })
         const own = all.filter(function(c) {
             return c.user_move && panel.activeTrialVertex.length > 0
                 && JSON.stringify(c.vertex) === panel.activeTrialVertex
         })
-        const missing = currentResult.missing_preferences
-        return primary.concat(extra, own).map(function(c,index) { return Object.assign({},c,{recommended: !(missing && missing.review) && engine.length > 0 && c.sourceIndex === engine[0].sourceIndex}) })
+        return primary.concat(extra, own).map(function(c) { return Object.assign({}, c, {recommended: c.sourceIndex === preferred}) })
     }
     property var decisions: (report.decisions || []).filter(function(d) {
         return (decisionRanking.currentIndex === 0 ? d.win_loss >= 5 : d.estimated_loss >= 1) && (colourFilter.currentIndex === 0

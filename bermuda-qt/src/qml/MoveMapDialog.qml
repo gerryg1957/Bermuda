@@ -122,7 +122,7 @@ Dialog {
                 }
             }
         }
-        Label { text: qsTr("Distance from KataGo’s first candidate → (grid spacings, straight line)"); Layout.fillWidth:true; wrapMode:Text.Wrap }
+        Label { text: qsTr("Distance from KataGo’s recommendation → (grid spacings, straight line)"); Layout.fillWidth:true; wrapMode:Text.Wrap }
         Label { text: qsTr("Click a dot to select it; click again to cycle overlapping moves. Small-loss regions are below the dashed line."); Layout.fillWidth:true; wrapMode:Text.Wrap }
         Frame {
             Layout.fillWidth:true

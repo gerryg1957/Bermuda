@@ -597,13 +597,16 @@ fn whole_game_report(run: &bermuda::game_analysis::GameAnalysis) -> String {
     let length = run.results.last().map(|r| r.turn_number as usize + 1).unwrap_or(0);
     let mut results = serde_json::json!(vec![serde_json::Value::Null; length]);
     for result in &run.results {
-        results[result.turn_number as usize] = serde_json::json!(result);
+        let mut row = serde_json::json!(result);
+        row["preferred_index"] = serde_json::json!(result.preferred_index());
+        results[result.turn_number as usize] = row;
     }
     for refinement in &run.refinements {
         let Some(original) = run.results.iter().find(|r| r.turn_number == refinement.turn) else { continue };
         let index = original.candidates.iter().position(|c| c.vertex == refinement.candidate.vertex);
         let mut candidate = serde_json::to_value(&refinement.candidate).expect("serialisable candidate");
         // Keep letter assignments stable when focused search increases visits.
+        candidate["order"] = serde_json::json!(index.and_then(|i| original.candidates[i].order));
         candidate["ranking_visits"] = serde_json::json!(index.map(|i| original.candidates[i].visits).unwrap_or(0));
         candidate["user_move"] = serde_json::json!(index.is_none());
         candidate["focused"] = serde_json::json!(true);
@@ -1066,7 +1069,7 @@ fn start_katago_worker(qt_thread: cxx_qt::CxxQtThread<ffi::BermudaApp>) -> KataG
 }
 
 fn format_katago_analysis(analysis: &AnalysisResult, board_size: u8) -> Result<String, String> {
-    let Some(candidate) = analysis.first_candidate() else {
+    let Some(candidate) = analysis.preferred_candidate() else {
         return Ok(format!("No confirmed suggestion     Black ({:.1} pts, {:.0}% win)     {} root visits",
             analysis.score_lead, analysis.win_rate * 100.0, analysis.visits));
     };
@@ -7056,7 +7059,7 @@ for line in sys.stdin:
   continue
  if r.get('action'): continue
  turn=len(r['moves'])
- print(json.dumps({'id':r['id'],'turnNumber':turn,'isDuringSearch':False,'rootInfo':{'currentPlayer':'B' if turn%2==0 else 'W','visits':r['maxVisits'],'scoreLead':1,'winrate':0.5},'moveInfos':[{'move':'pass','visits':r['maxVisits'],'scoreLead':1,'winrate':0.5,'pv':['pass']}]}),flush=True)
+ print(json.dumps({'id':r['id'],'turnNumber':turn,'isDuringSearch':False,'rootInfo':{'currentPlayer':'B' if turn%2==0 else 'W','visits':r['maxVisits'],'scoreLead':1,'winrate':0.5},'moveInfos':[{'move':'pass','order':1,'visits':8,'scoreLead':2,'winrate':0.7},{'move':'D4','order':0,'visits':2,'scoreLead':1,'winrate':0.5,'pv':['D4']}]}),flush=True)
 "#).unwrap();
         fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
         let moved = temp.path().join("moved-forwarder");
@@ -7121,6 +7124,17 @@ for line in sys.stdin:
         )
         .unwrap();
         assert_eq!(refined.refinements[0].candidate.visits, 100);
+
+        let report: serde_json::Value = serde_json::from_str(&whole_game_report(&refined)).unwrap();
+        let row = &report["results"][1];
+        assert_eq!(row["preferred_index"], 1);
+        assert_eq!(row["candidates"][0]["ranking_visits"], 8);
+        assert_eq!(row["candidates"][0]["visits"], 100);
+        assert_eq!(row["candidates"][0]["order"], 1);
+        assert_eq!(row["candidates"][1]["visits"], 2);
+        let d4 = AnalysisVertex::Point(AnalysisPoint { x: 3, y: 3 });
+        assert_eq!(refined.refinements[0].candidate.principal_variation, [AnalysisVertex::Pass, d4]);
+        assert!(format_katago_analysis(&refined.results[0], 19).unwrap().starts_with("Suggested: D4 "));
 
         // With a local engine selected, or the remote engine's program missing.
         assert_eq!(

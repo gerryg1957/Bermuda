@@ -32,6 +32,9 @@ pub enum AnalysisVertex {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AnalysisCandidate {
+    /// Original moveInfos.order. Focused root estimates have no rank.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "read_order")]
+    pub order: Option<u32>,
     pub vertex: AnalysisVertex,
     pub visits: u64,
 
@@ -66,10 +69,12 @@ pub struct AnalysisResult {
     pub warnings: Vec<String>,
 }
 
-/// Rejections can affect each existing ordering differently. Persist only
-/// missing preferences so that a reload cannot promote a surviving move.
+/// Keep legacy rejection flags readable. Only first applies to historical
+/// source order. New responses must never fall back to source order.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct MissingPreferences {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unavailable: bool,
     pub first: bool,
     pub review: bool,
     pub reply: bool,
@@ -79,6 +84,11 @@ impl MissingPreferences {
     fn none(&self) -> bool {
         *self == Self::default()
     }
+}
+
+fn read_order<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u32>, D::Error> {
+    let raw = Box::<serde_json::value::RawValue>::deserialize(d)?;
+    Ok(serde_json::from_str(raw.get()).ok())
 }
 
 fn read_line<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(
@@ -118,7 +128,7 @@ impl From<StoredResult> for AnalysisResult {
             is_during_search: raw.is_during_search,
             warnings: raw.warnings,
         };
-        result.decode_candidates(raw.candidates, |json| serde_json::from_str(json).ok());
+        result.decode_candidates(raw.candidates, false, |json| serde_json::from_str(json).ok());
         result
     }
 }
@@ -130,77 +140,96 @@ impl AnalysisResult {
         }
     }
 
-    pub fn first_candidate(&self) -> Option<&AnalysisCandidate> {
-        self.candidates
-            .first()
-            .filter(|_| !self.missing_preferences.first)
+    /// Index in the original validated array, before any presentation sorting
+    /// or focused-search overlays.
+    pub fn preferred_index(&self) -> Option<usize> {
+        if self.missing_preferences.unavailable {
+            return None;
+        }
+        if self.candidates.iter().any(|c| c.order.is_some()) {
+            let mut leaders = self.candidates.iter().enumerate()
+                .filter_map(|(i, c)| (c.order == Some(0)).then_some(i));
+            let index = leaders.next()?;
+            return leaders.next().is_none().then_some(index);
+        }
+        // Historical payloads retained engine array order, including through
+        // checkpoint promotion. Never promote a survivor of a rejected first move.
+        (!self.missing_preferences.first && !self.candidates.is_empty()).then_some(0)
+    }
+
+    pub fn preferred_candidate(&self) -> Option<&AnalysisCandidate> {
+        self.preferred_index().map(|i| &self.candidates[i])
     }
 
     fn decode_candidates(
         &mut self,
         entries: Vec<Box<serde_json::value::RawValue>>,
+        live: bool,
         decode: impl Fn(&str) -> Option<AnalysisCandidate>,
     ) {
-        #[derive(Deserialize)]
-        struct Visits {
-            visits: u64,
+        // Inspect ranks independently so even an otherwise broken duplicate
+        // zero counts. An explicit null or malformed rank is not legacy data.
+        #[derive(Deserialize, Default)]
+        #[serde(untagged)]
+        enum Rank {
+            Valid(u32),
+            Invalid(serde::de::IgnoredAny),
+            #[default]
+            Missing,
         }
-        self.filter_candidates(entries.iter().map(|entry| {
-            let candidate = decode(entry.get());
-            let visits = candidate.as_ref().map(|c| c.visits).or_else(|| {
-                serde_json::from_str::<Visits>(entry.get())
-                    .ok()
-                    .map(|v| v.visits)
-            });
-            (visits, candidate)
-        }));
-    }
-
-    fn filter_candidates(
-        &mut self,
-        entries: impl Iterator<Item = (Option<u64>, Option<AnalysisCandidate>)>,
-    ) {
-        let mut highest = 0;
-        let mut review_missing = false;
-        let mut reply_missing = false;
-        for (index, (visits, candidate)) in entries.enumerate() {
-            let rejected = candidate.is_none();
-            if index == 0 && rejected {
+        #[derive(Deserialize)]
+        struct Evidence {
+            #[serde(default)]
+            order: Rank,
+        }
+        let mut ranked = live;
+        let mut zeros = 0;
+        for (index, entry) in entries.iter().enumerate() {
+            if !entry.get().starts_with('{') {
+                self.missing_preferences.first |= index == 0;
+                continue;
+            }
+            let order = match serde_json::from_str::<Evidence>(entry.get()) {
+                Ok(Evidence { order: Rank::Missing }) => None,
+                Ok(Evidence { order: Rank::Valid(n) }) => {
+                    ranked = true;
+                    zeros += usize::from(n == 0);
+                    Some(n)
+                }
+                Err(_) => {
+                    // Conflicting order fields cannot establish a unique leader.
+                    self.missing_preferences.unavailable = true;
+                    None
+                }
+                Ok(Evidence { order: Rank::Invalid(_) }) => {
+                    ranked = true;
+                    None
+                }
+            };
+            if let Some(mut candidate) = decode(entry.get()) {
+                candidate.order = order;
+                self.candidates.push(candidate);
+            } else if index == 0 {
                 self.missing_preferences.first = true;
             }
-            if let Some(visits) = visits {
-                // Review breaks ties by source order. max_by_key takes the last tie.
-                if visits > highest {
-                    review_missing = rejected;
-                }
-                if visits >= highest {
-                    reply_missing = rejected;
-                    highest = visits;
-                }
-            } else {
-                self.missing_preferences.review = true;
-                self.missing_preferences.reply = true;
-            }
-            if let Some(candidate) = candidate {
-                self.candidates.push(candidate);
-            }
         }
-        self.missing_preferences.review |= review_missing;
-        self.missing_preferences.reply |= reply_missing;
+        self.missing_preferences.unavailable |= ranked
+            && (zeros != 1 || !self.candidates.iter().any(|c| c.order == Some(0)));
     }
 
     pub(crate) fn validate_candidates(&mut self, size: u8, board: Option<&crate::Board>) {
         let mut seen = Vec::new();
-        let candidates = std::mem::take(&mut self.candidates);
         let player = self.current_player;
-        self.filter_candidates(candidates.into_iter().map(|mut c| {
-            let visits = c.visits;
+        self.candidates.retain_mut(|c| {
             let valid = c.validate(size, board, player) && !seen.contains(&c.vertex);
             if valid {
                 seen.push(c.vertex);
+            } else {
+                self.missing_preferences.first |= seen.is_empty();
+                self.missing_preferences.unavailable |= c.order == Some(0);
             }
-            (Some(visits), valid.then_some(c))
-        }));
+            valid
+        });
     }
 }
 
@@ -1153,9 +1182,10 @@ pub fn parse_analysis_response(json: &str, board_size: u8) -> Result<AnalysisRes
         is_during_search: response.is_during_search,
         warnings: Vec::new(),
     };
-    result.decode_candidates(response.move_infos, |json| {
+    result.decode_candidates(response.move_infos, true, |json| {
         let candidate: ProtocolMoveInfo = serde_json::from_str(json).ok()?;
         Some(AnalysisCandidate {
+            order: None,
             vertex: parse_vertex(&candidate.vertex, board_size).ok()?,
             visits: candidate.visits,
             score_lead: candidate.score_lead,
@@ -1311,7 +1341,86 @@ mod tests {
     }
 
     #[test]
-    fn isolates_malformed_candidates_and_keeps_independent_rankings() -> Result<()> {
+    fn preference_follows_order_across_storage_and_validation() -> Result<()> {
+        let mut response: serde_json::Value = serde_json::from_str(RESPONSE)?;
+        response["moveInfos"] = serde_json::json!([
+            {"move":"D4","order":3,"visits":25,"scoreLead":1,"winrate":0.5},
+            {"move":"A1","order":2,"visits":12,"scoreLead":8,"winrate":0.6},
+            {"move":"B2","order":1,"visits":10,"scoreLead":2,"winrate":0.9},
+            {"move":"pass","order":0,"visits":1,"scoreLead":0,"winrate":0.4}
+        ]);
+        let result = parse_analysis_response(&response.to_string(), 19)?;
+        let saved = serde_json::to_string(&result)?;
+        let restored: AnalysisResult = serde_json::from_str(&saved)?;
+        assert_eq!(result, restored);
+        assert_eq!(restored.preferred_index(), Some(3));
+        assert_eq!(restored.preferred_candidate().unwrap().vertex, AnalysisVertex::Pass);
+        assert_eq!(restored.candidates.iter().map(|c| (c.order, c.visits)).collect::<Vec<_>>(),
+            [(Some(3), 25), (Some(2), 12), (Some(1), 10), (Some(0), 1)]);
+
+        // A rejected alternative must not hide a valid preference.
+        response["moveInfos"][0]["visits"] = 0.into();
+        let result = parse_analysis_response(&response.to_string(), 19)?;
+        assert_eq!(result.preferred_index(), Some(2));
+        Ok(())
+    }
+
+    #[test]
+    fn missing_or_ambiguous_preference_never_promotes_an_alternative() -> Result<()> {
+        let mut response: serde_json::Value = serde_json::from_str(RESPONSE)?;
+        let good = response["moveInfos"][0].clone();
+        for entries in [
+            serde_json::json!([good]),
+            serde_json::json!([good, {"move":"pass","order":0,"visits":0,"scoreLead":0,"winrate":0.5}]),
+            serde_json::json!([good, {"move":"Q16","order":0,"visits":1,"scoreLead":0,"winrate":0.5}]),
+            serde_json::json!([good, {"order":0,"move":"I9"}]),
+            serde_json::json!([{"order":0,"move":"pass","visits":1,"scoreLead":0,"winrate":0.5},
+                {"order":0,"visits":"bad"}]),
+            serde_json::json!([{"order":0,"move":"pass","visits":1,"scoreLead":0,"winrate":0.5},
+                {"order":0,"move":"A1","visits":5,"scoreLead":0,"winrate":0.5}]),
+        ] {
+            response["moveInfos"] = entries;
+            let result = parse_analysis_response(&response.to_string(), 19)?;
+            assert!(!result.candidates.is_empty());
+            assert!(result.preferred_candidate().is_none());
+            let reopened: AnalysisResult = serde_json::from_str(&serde_json::to_string(&result)?)?;
+            assert!(reopened.preferred_candidate().is_none());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn only_unranked_historical_arrays_allow_source_order_fallback() -> Result<()> {
+        let mut response: serde_json::Value = serde_json::from_str(RESPONSE)?;
+        let result = parse_analysis_response(RESPONSE, 19)?;
+        let mut historical = serde_json::to_value(&result)?;
+        historical.as_object_mut().unwrap().remove("missing_preferences");
+        let mut second = historical["candidates"][0].clone();
+        second["vertex"] = serde_json::json!(AnalysisVertex::Pass);
+        second["visits"] = 90.into();
+        historical["candidates"].as_array_mut().unwrap().push(second);
+        let restored: AnalysisResult = serde_json::from_value(historical.clone())?;
+        assert_eq!(restored.preferred_candidate().unwrap().visits, 9);
+        let mut filtered = historical.clone();
+        filtered["missing_preferences"] = serde_json::json!({
+            "first": true, "review": false, "reply": false
+        });
+        assert!(serde_json::from_value::<AnalysisResult>(filtered)?.preferred_candidate().is_none());
+
+        for rank in serde_json::json!([null, "0", -1, 0.5, false, 1]).as_array().unwrap() {
+            historical["candidates"][0]["order"] = rank.clone();
+            response["moveInfos"][0]["order"] = rank.clone();
+            for result in [serde_json::from_value::<AnalysisResult>(historical.clone())?,
+                           parse_analysis_response(&response.to_string(), 19)?] {
+                assert_eq!(result.candidates[0].visits, 9);
+                assert!(result.preferred_candidate().is_none());
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn isolates_malformed_candidates_without_promoting_survivors() -> Result<()> {
         let mut response: serde_json::Value = serde_json::from_str(RESPONSE)?;
         let good = response["moveInfos"][0].clone();
         response["moveInfos"] = serde_json::json!([
@@ -1329,20 +1438,8 @@ mod tests {
         assert_eq!(result.candidates.iter().map(|c| format_vertex(c.vertex, 19).unwrap())
             .collect::<Vec<_>>(), ["Q16", "A3", "A4", "pass"]);
         assert!(result.candidates[1..].iter().all(|c| c.principal_variation.is_empty()));
-        assert!(result.first_candidate().is_none());
-        assert!(result.missing_preferences.review);
-        assert!(result.missing_preferences.reply); // duplicate was last in the tie
+        assert!(result.preferred_candidate().is_none());
         assert_eq!(serde_json::from_value::<AnalysisResult>(serde_json::to_value(&result)?)?, result);
-
-        response["moveInfos"] = serde_json::json!([good, {"visits":9}, {"visits":1}]);
-        let tied = parse_analysis_response(&response.to_string(), 19)?;
-        assert!(tied.first_candidate().is_some());
-        assert!(!tied.missing_preferences.review);
-        assert!(tied.missing_preferences.reply);
-        response["moveInfos"] = serde_json::json!([good, {"visits":-1}]);
-        let unknown = parse_analysis_response(&response.to_string(), 19)?;
-        assert!(unknown.first_candidate().is_some());
-        assert!(unknown.missing_preferences.review && unknown.missing_preferences.reply);
         let overflow = RESPONSE.replace("-0.385083483", "1e999");
         assert!(parse_analysis_response(&overflow, 19)?.candidates.is_empty());
         Ok(())

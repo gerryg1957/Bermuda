@@ -18,7 +18,7 @@ copy includes both counts. Missing evidence is marked unavailable. Expand **Mixe
 about the displayed games. **Matching settings only** follows Report Card.
 
 The board is immediately before the move: a red square marks your recorded
-move and A marks the first saved engine candidate. Both remain visible if
+move and A marks the [saved recommendation](whole-game-analysis.md#candidate-ordering). Both remain visible if
 they coincide. Pass and missing recommendations are stated in text.
 Investigate opens that saved run at the position, with the usual continuation,
 deeper-analysis and save-to-study controls. Return to Chamber of Horrors

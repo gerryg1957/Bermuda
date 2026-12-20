@@ -4,7 +4,7 @@ Open My games → Report card → Move map.
 
 Each dot represents an assessed personal move from the latest saved whole-game
 analysis. The horizontal axis is Euclidean distance in grid spacings from the
-played move to the first saved KataGo candidate. The vertical axis is the estimated
+played move to [KataGo’s saved recommendation](whole-game-analysis.md#candidate-ordering). The vertical axis is the estimated
 point loss between the consecutive saved positions, signed for the player who moved.
 Negative estimates are plotted at zero but retained in the selected move details.
 
@@ -17,7 +17,7 @@ The initial dividing lines are distance 3 and loss 3 points; both are adjustable
 These are exploration thresholds, not rank judgements. Near/far is geometric,
 not strategic: nearby moves may concern different groups. Distant moves may be good
 alternatives. When the played move is among saved candidates, its score gap from
-the first candidate is shown separately, using the player's perspective. This is
+the recommendation is shown separately, using the player's perspective. This is
 from the earlier search and may disagree with the before/after loss estimate.
 
 Selected details show the requested visit budget and the actual root visits
@@ -38,7 +38,7 @@ Loss defaults to a compressed log(1 + loss) scale; Linear remains available.
 Axis labels are actual point values and distance remains linear. Both scaling
 and hit testing use the same coordinates.
 
-The four counts and percentages exclude exact matches to the first candidate;
+The four counts and percentages exclude exact matches to the recommendation;
 the denominator is shown. Exact matches have their own count and purple diamond
 markers. Their before/after score changes are estimate revisions, not evidence
 of selecting a different move. They remain selectable for investigation.

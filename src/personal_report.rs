@@ -14,7 +14,7 @@ pub(crate) fn move_visits(
 ) {
     entry["visit_budget"] = json!(budget);
     entry["root_visits"] = json!(before.visits);
-    entry["best_candidate_visits"] = json!(before.first_candidate().map(|c| c.visits));
+    entry["best_candidate_visits"] = json!(before.preferred_candidate().map(|c| c.visits));
     entry["played_candidate_visits"] = json!(played.map(|c| c.visits));
 }
 

@@ -96,7 +96,7 @@ another game is still being analysed, pause it before starting the new game.
 Switch the graph between Black-perspective score and Black win probability. Click a saved point to visit
 that position; the decision list takes you to the position **before** the
 chosen move. Navigation verifies the currently loaded replay line against the
-analysed snapshot so a report cannot silently navigate another game. The **Candidate moves** tab shows the top five candidates by visits, with
+analysed snapshot so a report cannot silently navigate another game. The **Candidate moves** tab shows the five most visited candidates plus any recommendation or refined candidate outside that group, with
 Black-perspective estimates and first-move coordinates. Lettered markers
 identify their first moves on the board; selecting a row highlights its marker.
 Pass candidates have no board marker. The AI checkbox hides these suggestions.
@@ -166,18 +166,25 @@ estimates nor a principal variation are presented as instructions for the player
 
 ### Candidate ordering
 
-[Candidate validation](katago-integration.md#candidate-evidence) preserves
-the original order of surviving moves. The quick suggestion, Chamber of
-Horrors and Move Map use the original first entry. If that entry is invalid,
-the suggestion and report marker are unavailable and Move Map omits the
-comparison. Root estimates and decision losses remain available.
+Review, quick suggestions, Chamber of Horrors and Move Map share one
+recommendation. For new searches this is the [validated candidate](katago-integration.md#candidate-evidence)
+with KataGo's unique `order: 0`. Review assigns letters by original visits,
+breaking ties in response order. The recommendation can have any letter.
+A focused search uses its own preferred reply to extend the investigated
+move. Its estimates and visits never change the original recommendation.
 
-Review ranks by original visits, taking the first move in a tie. Focused
-searches extend the selected move with the most visited reply, taking the
-last in a tie. If that ranking loses its leader or a rejected entry has
-unknown visits, Review withholds the recommendation or the focused line
-stops at the selected move, respectively. Valid alternatives remain
-available for investigation.
+Without a confirmed preference, valid alternatives remain available.
+Chamber omits the recommendation marker, Move Map omits the comparison
+and a focused continuation stops at the investigated move. Root estimates
+and decision losses remain available.
+
+Historical unranked results retain engine array order. The parser at
+`865a6c0` collected `moveInfos` directly and the store serialized the result
+without sorting. The later individual checks preserved survivor order and
+recorded rejection of the first entry. Bermuda therefore uses the original
+first entry for these results only, provided it survived validation.
+This is a compatibility convention. The discarded numerical ranks cannot
+be recovered. Opening old runs or snapshots does not rewrite them.
 
 ### Deeper candidate investigation
 
