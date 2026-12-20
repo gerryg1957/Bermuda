@@ -409,9 +409,11 @@ Frame {
             Label {
                 Layout.fillWidth: true
                 wrapMode: Text.WrapAnywhere
-                text: panel.report.provenance ? qsTr("KataGo %1 · network %2 · config %3 · policy %4")
+                text: panel.report.provenance && panel.report.provenance.remote && !panel.report.identified
+                    ? qsTr("Remote engine %1 could not be fully identified. You can review these results, but starting a fresh analysis may incur additional charges.").arg(panel.report.provenance.remote.name)
+                    : panel.report.provenance ? qsTr("KataGo %1 · network %2 · config %3 · policy %4")
                     .arg(panel.report.provenance.katago_version || "?").arg(panel.report.provenance.network_sha256 || panel.report.provenance.network)
-                    .arg(panel.report.provenance.config_sha256 || panel.report.provenance.config).arg(panel.report.provenance.policy) : ""
+                    .arg(panel.report.provenance.remote ? panel.report.provenance.remote.identity.analysis_config_sha256 : panel.report.provenance.config_sha256 || panel.report.provenance.config).arg(panel.report.provenance.policy) : ""
             }
             Button { text: qsTr("Close"); onClicked: estimatesHelp.close() }
         }

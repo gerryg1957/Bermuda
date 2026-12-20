@@ -93,12 +93,12 @@ impl Provenance {
         true
     }
 
-    /// Execution identity (engine, network, configuration).
-    /// For local engines these are the three file hashes, as always. For a
-    /// remote engine they are the KataGo version and the network and analysis
-    /// configuration hashes it reports, or, if it reports none, its version
-    /// and the user's name for it. The program's path and hash, the
-    /// forwarder and any other reported details are recorded, not compared.
+    /// An incomplete remote run is usable only within its original session.
+    pub fn incomplete_remote(&self) -> bool {
+        self.remote.is_some() && !self.reliable()
+    }
+
+    /// Local file hashes or the reported remote version and hashes.
     pub fn identity(&self) -> (String, String, String) {
         let Some(remote) = &self.remote else {
             return (self.engine_sha256.clone(), self.network_sha256.clone(), self.config_sha256.clone());
@@ -109,7 +109,7 @@ impl Provenance {
                 let text = |key: &str| identity.get(key).and_then(serde_json::Value::as_str).unwrap_or_default().trim().to_owned();
                 (version, text("network_sha256"), text("analysis_config_sha256"))
             }
-            None => (version, remote.name.clone(), String::new()),
+            None => (version, String::new(), String::new()),
         }
     }
 
@@ -128,7 +128,7 @@ impl Provenance {
         if self.katago_version != current.katago_version {
             changes.push(format!("KataGo {} → {}", shown(&self.katago_version), shown(&current.katago_version)));
         }
-        if old_network != new_network {
+        if old_network != new_network || (old_network.is_empty() && network(self) != network(current)) {
             let (old, new) = (network(self), network(current));
             changes.push(if old == new { format!("network {old}: SHA-256 {}… → {}…", short(&old_network), short(&new_network)) }
                 else { format!("network {old} → {new}") });
@@ -146,10 +146,11 @@ impl Provenance {
             Some(remote) => {
                 let (_, network_sha256, config_sha256) = self.identity();
                 let reported = |text: String| if text.is_empty() { "not reported".to_owned() } else { text };
+                let warning = if self.incomplete_remote() { "\nIncomplete remote identity. Saved results cannot be resumed." } else { "" };
                 match &remote.identity {
-                    Some(_) => format!("{version}Remote engine: {}\nNetwork: {} (reported by the engine)\nNetwork SHA-256: {}\nConfiguration SHA-256: {}",
+                    Some(_) => format!("{version}Remote engine: {}\nNetwork: {} (reported by the engine)\nNetwork SHA-256: {}\nConfiguration SHA-256: {}{warning}",
                         remote.name, self.network, network_sha256, reported(config_sha256)),
-                    None => format!("{version}Remote engine: {}\nNetwork: not reported by the engine; recorded under the engine's name", remote.name),
+                    None => format!("{version}Remote engine: {}\nNetwork: not reported by the engine{warning}", remote.name),
                 }
             }
         }
@@ -284,6 +285,8 @@ pub fn identify_run(request: AnalysisRequest, title: String, config: &KataGoConf
         run.focus_turn = Some(turn);
         run.provenance.origin.scope = Some(AnalysisScope::FocusedPosition { turn });
     }
+    let mut engine = engine;
+    if let Some(started) = &mut engine { started.run_id = Some(run.run_id.clone()); }
     Ok((run, engine))
 }
 
@@ -293,6 +296,12 @@ pub(crate) fn prepare_with_provenance(mut request: AnalysisRequest, title: Strin
     let (engine, network, config) = provenance.identity();
     let key = match provenance.remote {
         None => serde_json::to_vec(&(&request, POLICY, &engine, &network, &config))?,
+        // A weak run belongs to one live process. Never derive its ID from a label.
+        Some(_) if provenance.incomplete_remote() => {
+            let mut nonce = [0u8; 16];
+            getrandom::fill(&mut nonce).map_err(|e| anyhow::anyhow!("Creating a fresh analysis ID: {e}"))?;
+            serde_json::to_vec(&(&request, POLICY, "remote-session", nonce))?
+        }
         // The engine kind keeps remote identities apart from local file hashes.
         Some(_) => serde_json::to_vec(&(&request, POLICY, "remote", &engine, &network, &config))?,
     };
@@ -309,6 +318,7 @@ const IDENTIFY_TIMEOUT: Duration = Duration::from_secs(300);
 /// `query_version`. Dropping it stops the engine.
 pub struct StartedEngine {
     process: KataGoProcess,
+    run_id: Option<String>,
     pub version: EngineVersion,
 }
 
@@ -334,7 +344,7 @@ impl StartedEngine {
                 bail!("The engine did not answer KataGo's version query within {} seconds", timeout.as_secs());
             }
             if let Some(version) = process.poll_identity(Duration::from_millis(50)).context("Identifying the engine")? {
-                return Ok(Self { process, version });
+                return Ok(Self { process, version, run_id: None });
             }
         }
     }
@@ -388,10 +398,38 @@ impl AnalysisStore {
           CREATE TABLE IF NOT EXISTS analysis_candidates (run_id TEXT NOT NULL, turn INTEGER NOT NULL, vertex TEXT NOT NULL, result TEXT NOT NULL, PRIMARY KEY(run_id,turn,vertex));")?;
         Ok(Self { db })
     }
+    /// A queue entry or a prepared request can start fresh, but a saved weak
+    /// run must never acquire results from a second process.
+    pub(crate) fn start_fresh(&self, job: &GameAnalysis, config: &KataGoConfiguration,
+        stop: &AtomicBool, waiting: Waiting) -> Result<(GameAnalysis, Option<StartedEngine>)> {
+        let exists: bool = self.db.query_row("SELECT EXISTS(SELECT 1 FROM analysis_runs WHERE id=?1)",
+            [&job.run_id], |row| row.get(0))?;
+        if exists || !job.results.is_empty() {
+            bail!("Incomplete remote identity. Start a new analysis or clear the queue. Saved results are kept.");
+        }
+        let (mut checked, started) = identify_run(job.request.clone(), job.title.clone(), config, stop, job.focus_turn, waiting)?;
+        // Reject visible changes even for an unstarted job. Always use the new
+        // session's provenance and ID, regardless of which fields are missing.
+        if job.provenance.identity() != checked.provenance.identity()
+            || job.provenance.remote.as_ref().map(|r| &r.name) != checked.provenance.remote.as_ref().map(|r| &r.name) {
+            bail!("Remote engine details changed. Start a new analysis or clear the queue.");
+        }
+        checked.provenance.origin = job.provenance.origin.clone();
+        Ok((checked, started))
+    }
+
     pub fn restore(&self, mut run: GameAnalysis) -> Result<GameAnalysis> {
-        self.db.execute("INSERT OR IGNORE INTO analysis_runs VALUES (?1,?2)", params![run.run_id, serde_json::to_string(&run)?])?;
+        let inserted = self.db.execute("INSERT OR IGNORE INTO analysis_runs VALUES (?1,?2)", params![run.run_id, serde_json::to_string(&run)?])?;
         let header: String = self.db.query_row("SELECT header FROM analysis_runs WHERE id=?1", [&run.run_id], |r| r.get(0))?;
         let saved: GameAnalysis = serde_json::from_str(&header)?;
+        if inserted == 0 && (run.provenance.remote.is_some() || saved.provenance.remote.is_some())
+            && (run.provenance.remote.is_none() || saved.provenance.remote.is_none()
+                || run.provenance.incomplete_remote() || saved.provenance.incomplete_remote()
+                || run.provenance.identity() != saved.provenance.identity()
+                || run.provenance.policy != saved.provenance.policy
+                || run.provenance.score_perspective != saved.provenance.score_perspective) {
+            bail!("Remote identity cannot be confirmed. Start a new analysis. Saved results are kept.");
+        }
         // Keep original provenance when resuming the exact same input and settings.
         run.provenance = saved.provenance;
         self.read_results(run)
@@ -597,9 +635,15 @@ pub fn analyse_candidate(run_id: &str, turn: u32, vertex: crate::katago::Analysi
 pub fn analyse_candidate_with(run_id: &str, turn: u32, vertex: crate::katago::AnalysisVertex, visits: u64,
     config: &KataGoConfiguration, store: &AnalysisStore, stop: &AtomicBool, waiting: Waiting) -> Result<GameAnalysis> {
     let mut run = store.load(run_id)?;
+    if run.provenance.incomplete_remote() {
+        bail!("Incomplete remote identity. This saved analysis cannot be deepened.");
+    }
     let request = candidate_request(&run, turn, vertex, visits)?;
     // Refuse to silently mix results from a changed engine, network or configuration.
     let (mut identified, engine) = identify_run(run.request.clone(), run.title.clone(), config, stop, run.focus_turn, waiting)?;
+    if identified.provenance.incomplete_remote() {
+        bail!("Incomplete remote identity. Cannot verify the engine for this candidate.");
+    }
     if identified.run_id != run.run_id {
         if run.provenance.remote.is_some() && identified.provenance.remote.is_some() {
             bail!("The remote engine has changed since this analysis ({}). Reanalyse the game before deepening a candidate.",
@@ -679,6 +723,16 @@ pub fn analyse_game(run: GameAnalysis, config: &KataGoConfiguration, store: &Ana
 pub fn analyse_game_with(mut run: GameAnalysis, engine: Option<StartedEngine>, config: &KataGoConfiguration,
     store: &AnalysisStore, stop: &AtomicBool, mut progress: impl FnMut(&GameAnalysis, &str) -> bool,
     waiting: Waiting) -> Result<GameAnalysis> {
+    let engine = if run.provenance.incomplete_remote() && engine.is_none() {
+        let (fresh, started) = store.start_fresh(&run, config, stop, waiting)?;
+        run = fresh;
+        started
+    } else { engine };
+    if let Some(started) = &engine {
+        if started.run_id.as_ref() != Some(&run.run_id) {
+            bail!("The started engine belongs to a different analysis. Saved results are kept.");
+        }
+    }
     run = store.restore(run)?;
     let mut pending = store.completed_ahead(&run)?;
     if !pending.is_empty() { store.checkpoint_reply(&mut run, &mut pending, None)?; }
@@ -696,6 +750,9 @@ pub fn analyse_game_with(mut run: GameAnalysis, engine: Option<StartedEngine>, c
         // candidate is: its results must not be saved under another identity.
         None if run.provenance.remote.is_some() || matches!(config.engine, KataGoEngine::Remote { .. }) => {
             let (identified, engine) = identify_run(run.request.clone(), run.title.clone(), config, stop, run.focus_turn, waiting)?;
+            if identified.provenance.incomplete_remote() {
+                bail!("Incomplete remote identity. Cannot resume this analysis. Saved positions are kept.");
+            }
             if identified.run_id != run.run_id {
                 if run.provenance.remote.is_some() && identified.provenance.remote.is_some() {
                     bail!("The remote engine has changed since this analysis was identified ({}); saved positions are kept.",
@@ -1619,26 +1676,38 @@ for line in sys.stdin:
     }
     #[cfg(unix)]
     #[test]
-    fn remote_identity_without_details_uses_the_engines_name() -> Result<()> {
+    fn incomplete_remote_identity_never_reuses_a_run() -> Result<()> {
         let temp = tempfile::tempdir()?; let (_, request) = fixture(temp.path());
         let stop = AtomicBool::new(false);
-        let plain = |version: &str| serde_json::json!({"version": version});
-        let id = |program: &str, name: &str, answer: serde_json::Value| -> Result<GameAnalysis> {
-            prepare(request.clone(), "Game".into(), &remote_fixture(temp.path(), program, name, answer), &stop)
-        };
-        let base = id("wrapper", "b18 on the desktop", plain("1.18.1"))?;
-        assert_eq!(base.provenance.network, "b18 on the desktop");
-        assert_eq!(base.provenance.identity(), ("1.18.1".into(), "b18 on the desktop".into(), String::new()));
-        assert_eq!(id("wrapper-v2", "b18 on the desktop", plain("1.18.1"))?.run_id, base.run_id);
-        assert_ne!(id("wrapper", "b28 on the desktop", plain("1.18.1"))?.run_id, base.run_id);
-        assert_ne!(id("wrapper", "b18 on the desktop", plain("1.18.2"))?.run_id, base.run_id);
-        // An incomplete identity section is no identity: the name stands in.
-        let incomplete = serde_json::json!({"version": "1.18.1", "identity": {"network": "kata1-b18"}});
-        assert_eq!(id("wrapper", "b18 on the desktop", incomplete)?.run_id, base.run_id);
-        // An engine too old for the query is still told apart by its name.
-        let old = id("wrapper", "old", serde_json::json!({"error": "Unknown action"}))?;
-        assert_eq!(old.provenance.identity(), (String::new(), "old".into(), String::new()));
-        assert!(prepare(request, "Game".into(), &remote_fixture(temp.path(), "wrapper", " ", plain("1.18.1")), &stop).is_err());
+        let store = AnalysisStore::open(&temp.path().join("runs.sqlite3"))?;
+        for answer in [
+            serde_json::json!({"error":"Unknown action"}),
+            serde_json::json!({"version":"1.18.1"}),
+            serde_json::json!({"version":"1.18.1","identity":{"network":"n"}}),
+            serde_json::json!({"version":"1.18.1","identity":{"network":"n","network_sha256":"net"}}),
+            reported("", "net", "cfg", "f", "r"),
+            reported("1.18.1", "net", " ", "f", "r"),
+        ] {
+            let config = remote_fixture(temp.path(), "wrapper", "cloud", answer);
+            let identify = || identify_run(request.clone(), "Game".into(), &config, &stop, None, &mut |_| {});
+            let (first, engine) = identify()?;
+            assert!(first.provenance.incomplete_remote());
+            assert!(!first.provenance.reporting_compatible(&first.provenance));
+            let partial = analyse_game_with(first, engine, &config, &store, &stop,
+                |r, _| r.results.is_empty(), &mut |_| {})?;
+            assert!(!partial.results.is_empty() && !partial.complete());
+            let starts = std::fs::read(temp.path().join("starts.txt"))?;
+            assert!(store.restore(partial.clone()).is_err());
+            assert!(analyse_game(partial.clone(), &config, &store, &stop, |_, _| true).is_err());
+            assert!(analyse_candidate(&partial.run_id, 0, crate::katago::AnalysisVertex::Pass, 100,
+                &config, &store, &stop).unwrap_err().to_string().contains("Incomplete remote identity"));
+            assert_eq!(std::fs::read(temp.path().join("starts.txt"))?, starts);
+            let (next, engine) = identify()?;
+            assert_ne!(partial.run_id, next.run_id);
+            let complete = analyse_game_with(next, engine, &config, &store, &stop, |_, _| true, &mut |_| {})?;
+            assert!(store.load(&complete.run_id)?.complete());
+            assert_eq!(store.load(&partial.run_id)?.results.len(), partial.results.len());
+        }
         Ok(())
     }
     #[cfg(unix)]
@@ -1775,6 +1844,6 @@ for line in sys.stdin:
         let remote = Provenance { katago_version: Some("1.18.1".into()), network: "kata1-b18".into(),
             remote: Some(RemoteEngine { name: "cloud".into(), identity: serde_json::json!({"network_sha256": "n"}).as_object().cloned() }),
             ..Default::default() };
-        assert_eq!(remote.engine_record(), "KataGo version: 1.18.1\nRemote engine: cloud\nNetwork: kata1-b18 (reported by the engine)\nNetwork SHA-256: n\nConfiguration SHA-256: not reported");
+        assert_eq!(remote.engine_record(), "KataGo version: 1.18.1\nRemote engine: cloud\nNetwork: kata1-b18 (reported by the engine)\nNetwork SHA-256: n\nConfiguration SHA-256: not reported\nIncomplete remote identity. Saved results cannot be resumed.");
     }
 }

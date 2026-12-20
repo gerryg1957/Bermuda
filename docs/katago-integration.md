@@ -200,25 +200,25 @@ section. Applications that do not know the section ignore it.
 
 ### What identifies remote analysis
 
-| | Engine reports `identity` | Engine does not |
-|---|---|---|
-| Engine | KataGo version | KataGo version |
-| Network | `network_sha256` | the user's name for the engine |
-| Configuration | `analysis_config_sha256` (empty if absent) | empty |
+For automatic reuse, Bermuda requires a nonblank KataGo version and both
+`network_sha256` and `analysis_config_sha256` in an accepted identity section.
+It compares these reported strings exactly after trimming. It trusts the
+engine's claims and cannot inspect the remote files. The program path,
+forwarder revision, network label and user-assigned name do not prove a match.
+Fully identified runs retain their existing keys across forwarder moves.
 
-The program's path, `forwarder`, other reported fields, and the engine's name
-when the engine reports `identity`, are recorded but do not identify the
-analysis. So moving or updating the forwarding program does not hide earlier
-analysis, while a different KataGo version, network or configuration starts
-new analysis. Earlier analysis is kept and still shown, as saved reviews are
-opened regardless of engine identity.
+A plain wrapper, an older engine returning an error for `query_version`, or
+an engine omitting the configuration hash can still analyse. Each such run
+gets a fresh random ID bound to the process that answered the query. A new
+session cannot reuse its positions, including replies saved ahead of a gap,
+or deepen its candidates. Review can still open old and new runs by ID.
 
-A remote engine is identified only once it answers, so Bermuda starts it
-first, identifies the analysis, loads saved results and then analyses with the
-same engine, closing it at once if nothing is left to do. Resuming a My Games
-queue or deepening a candidate uses the remote engine selected now, wherever
-its program is, and refuses to continue if its identity differs from the
-stored one.
+For each queued game Bermuda checks the selected remote engine again. An
+unstarted job with incomplete identity can start fresh if the name and known
+details remain consistent. Bermuda records the actual session in the queue
+before saving positions. If that job already has a saved run, clear the
+queue and start again. Clearing the queue leaves saved analysis intact.
+A fully identified queue requires a complete match throughout.
 
 An engine is identified once per process. A forwarder that reconnects by itself
 must not silently reach a different engine: it should fail the session instead,

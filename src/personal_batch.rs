@@ -190,14 +190,22 @@ pub fn run(project: &Project, mut batch: Batch, analysis: &Path, config: &KataGo
         let job = &batch.jobs[index];
         let mut waiting = |status: &str| waiting(index, total, status);
         // A remote engine is identified afresh for each game: it may have changed.
-        let engine = if remote {
+        let engine = if remote && job.provenance.incomplete_remote() {
+            let (fresh, engine) = store.start_fresh(job, config, stop, &mut waiting)?;
+            // Persist the actual session ID before any position can be saved.
+            batch.jobs[index] = fresh;
+            save(project, &batch)?;
+            engine
+        } else if remote {
             let (checked, engine) = game_analysis::identify_run(job.request.clone(), job.title.clone(), config, stop, job.focus_turn, &mut waiting)?;
+            ensure!(!checked.provenance.incomplete_remote(),
+                "Incomplete remote identity. Cannot verify this queue. Saved results are kept.");
             ensure!(checked.run_id == job.run_id,
                 "The remote engine has changed since this queue was created ({}). Clear the queue to continue with the new engine; saved analysis is kept.",
                 job.provenance.engine_change(&checked.provenance));
             engine
         } else { None };
-        let finished = game_analysis::analyse_game_with(job.clone(), engine, config, &store, stop,
+        let finished = game_analysis::analyse_game_with(batch.jobs[index].clone(), engine, config, &store, stop,
             |run, _| {
                 let keep_going = progress(index, total, run);
                 if !keep_going { stop.store(true, Ordering::Relaxed); }
@@ -384,6 +392,9 @@ mod tests {
         let saved = store.load(&paused.jobs[0].run_id)?.results.len();
         assert!((1..=2).contains(&saved));
         stop.store(false, Ordering::Relaxed);
+        set_answer(temp.path(), reported("1.18.1", "net", "", "f2", "r2"));
+        let error = run(&project, paused.clone(), &analysis, &moved, &stop, |_, _, _| true, |_, _, _| {}).err().unwrap();
+        assert!(error.to_string().contains("Incomplete remote identity"));
         // A different network is refused, and the saved position is kept.
         set_answer(temp.path(), reported("1.18.1", "other", "cfg", "f2", "r2"));
         let error = run(&project, paused.clone(), &analysis, &moved, &stop, |_, _, _| true, |_, _, _| {}).err().unwrap();
@@ -393,6 +404,19 @@ mod tests {
         let complete = run(&project, paused, &analysis, &moved, &stop, |_, _, _| true, |_, _, _| {})?;
         assert_eq!(complete.completed, 2);
         assert!(complete.jobs.iter().all(|job| store.load(&job.run_id).unwrap().complete()));
+
+        // A plain wrapper can start new games but cannot resume saved positions.
+        set_answer(temp.path(), json!({"version":"1.18.1"}));
+        let batch = create(&project, &analysis, &moved, 20, "japanese", 6.5, &stop)?;
+        let paused = run(&project, batch, &analysis, &moved, &stop, |_, _, r| r.results.is_empty(), |_, _, _| {})?;
+        stop.store(false, Ordering::Relaxed);
+        let saved_id = &paused.jobs[0].run_id;
+        assert_eq!(load(&project)?.unwrap().jobs[0].run_id, *saved_id);
+        let saved = store.load(saved_id)?.results.len();
+        assert!(saved > 0);
+        let error = run(&project, paused.clone(), &analysis, &moved, &stop, |_, _, _| true, |_, _, _| {}).err().unwrap();
+        assert!(error.to_string().contains("Incomplete remote identity"));
+        assert_eq!(store.load(saved_id)?.results.len(), saved);
         Ok(())
     }
 }

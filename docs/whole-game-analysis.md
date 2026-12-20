@@ -317,7 +317,10 @@ Strict compatibility checks network, configuration, engine type, policy
 and perspective. A matching reported KataGo version allows different local
 binaries and hardware. Changed versions are separate. If a version is
 unavailable, the same local binary digest is required. Remote names alone
-are insufficient. Execution, checkpoints and queues retain exact identities.
+are insufficient. [Incomplete remote runs](katago-integration.md#what-identifies-remote-analysis)
+remain available in Review and preserved snapshots. They cannot establish
+a standard or resume across sessions. This leaves the default preference
+for suitable completed alternatives across builds and budgets unchanged.
 
 New local headers may also carry a digest of simple configuration assignments
 after removing logging, analysis concurrency, batch sizing and device selection.

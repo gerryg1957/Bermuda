@@ -86,11 +86,12 @@ arguments on to KataGo (the `"$@"` above, which also supplies the `analysis`
 command), so that results are from Black's point of view.
 
 Run **Test setup**, then **Save**. The test reports the KataGo version, and the
-network if the engine reports it. If it doesn't, Bermuda keeps analysis from
-different engines apart by their names, so **give the engine a new name when
-you change its network**. Moving or updating the program itself doesn't hide
-earlier analysis; a different KataGo version or network starts new analysis,
-and earlier results stay available. See `katago-integration.md`.
+network if the engine reports it. The name you choose is a label.
+Bermuda can resume saved work or deepen candidates when the reported
+KataGo version, network hash and analysis configuration hash all match.
+Engines without these details still work. Each analysis starts fresh, so
+restarting can repeat paid work. You can still review earlier results.
+See [remote analysis identity](katago-integration.md#what-identifies-remote-analysis).
 
 Starting a remote engine can take a while, for example while a cloud GPU starts.
 A remote engine's program and name are saved separately from your own

@@ -91,6 +91,7 @@ version = "0.8.4"
 dependencies = [
  "anyhow",
  "clap",
+ "getrandom 0.4.3",
  "rayon",
  "reqwest",
  "rusqlite",

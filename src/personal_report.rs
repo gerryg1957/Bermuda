@@ -23,11 +23,16 @@ pub(crate) fn settings_key(run: &GameAnalysis) -> Result<String> {
     let (engine, network, config) = run.provenance.identity();
     let engine = run.provenance.katago_version.as_ref().filter(|v| !v.trim().is_empty()).unwrap_or(&engine);
     let config = run.provenance.analytical_sha256.as_ref().unwrap_or(&config);
-    Ok(serde_json::to_string(&(
+    let mut key = json!([
         run.provenance.policy, &engine, &network, &config,
         &run.provenance.score_perspective, run.request.max_visits,
         &run.request.rules, run.request.komi, run.request.board_size,
-    ))?)
+    ]);
+    // Historical snapshots can contain runs that cannot be compared.
+    if run.provenance.incomplete_remote() {
+        key.as_array_mut().unwrap().push(json!(run.run_id));
+    }
+    Ok(key.to_string())
 }
 
 /// Describe raw variation separately from compatibility and analytical grouping.
@@ -405,7 +410,9 @@ mod tests {
         let mut remote = run.clone();
         remote.provenance.katago_version = Some("1.18.1".into());
         remote.provenance.remote = Some(crate::game_analysis::RemoteEngine { name: "cloud".into(), identity: None });
-        assert_eq!(settings_key(&remote)?, r#"[1,"1.18.1","cloud","","Black",200,"japanese",6.5,19]"#);
+        let weak_key = settings_key(&remote)?;
+        remote.run_id.push_str("-other");
+        assert_ne!(settings_key(&remote)?, weak_key);
         // Linking both colours must not silently report both as the player.
         directory.save_my_names(Some(me), "Me", &[(source, "opponent".into())])?;
         assert_eq!(build(&project, &path)?["identified"], 0);

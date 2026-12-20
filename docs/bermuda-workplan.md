@@ -2,7 +2,7 @@
 
 **Status:** Canonical project-wide work plan.
 
-**Last updated:** 17 December 2026.
+**Last updated:** 20 December 2026.
 
 ## 17 December 2026 — Consolidation review
 
@@ -26,7 +26,8 @@ An open finding is not an approved change or evidence of actual data loss.
 | Detect changed content at an existing source locator | P1-07 | Open |
 | Reject main-line setup edits in catalogue imports | P1-09 | Accepted |
 | Reject multi-game SGF collections in catalogue imports | P1-10 | Accepted |
-| Review imports, catalogue identity, export privacy and remote matching | P1-11, P1-15 to P1-16 | Open |
+| Review imports, catalogue identity and export privacy | P1-11, P1-15 | Open |
+| Identify remote KataGo analysis reliably | P1-16 | Accepted |
 | Allow startup after a database open failure | P1-12 | Accepted |
 | Retire OGS receipts on occurrence removal | P1-08 | Verified |
 | Decide what each report contributes and what to retain | Parts 4–5, 15 | Open |
@@ -38,6 +39,21 @@ Keep BQI research separate. No replacement calculation or retrospective
 rescoring has been approved. The existing packaging hold remains in force.
 
 ## Latest workflow update
+
+20 December 2026 — P1-16 accepted and implemented for review. A forwarder
+name could survive a network change, and two missing configuration hashes
+could match. [Remote reuse](katago-integration.md#what-identifies-remote-analysis)
+now requires the version and both hashes. Incomplete replies allow fresh
+analysis in one session. Saved runs remain readable. A paused weak run
+cannot resume or gain new candidate results. Local keys, fully identified
+remote keys and P1-04/05 inclusive reporting eligibility remain unchanged.
+
+Disposable tests covered absent, partial, changed and matching replies,
+queue pauses, checkpoint restoration, candidate analysis and historical
+reports. 47 focused library tests, the Qt remote candidate test, the engine
+setup script, Qt 6 lint, release build and diff checks passed. Lint warned
+about application imports and the build reported an unused import.
+No live remote analysis or interactive acceptance testing was performed.
 
 17 December 2026 — P1-06 accepted and implemented for review. Chamber and
 Move Map labelled the request as visits even when a search finished short.

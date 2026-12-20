@@ -297,8 +297,7 @@ ApplicationWindow {
             if (!remote) return reported.version ? "\n" + version : ""
             return "\n" + (reported.network
                 ? qsTr("%1 · network %2 (reported by the engine)").arg(version).arg(reported.network)
-                : qsTr("%1 · network not reported by the engine: analysis is recorded under the name \"%2\". Give the engine a new name when you change its network.")
-                    .arg(version).arg(katagoRemoteNameField.text.trim()))
+                : qsTr("%1 · network not reported").arg(version))
         }
         function startTest() {
             invalidate()
@@ -680,7 +679,7 @@ ApplicationWindow {
                     visible: katagoSetupDialog.remote
                     Layout.fillWidth: true
                     wrapMode: Text.WordWrap
-                    text: qsTr("Shown with your analysis. If the engine doesn't report which network it runs, Bermuda uses this name to tell its results apart: give it a new name when you change the network.")
+                    text: qsTr("This name is for your convenience. To resume or deepen an analysis, Bermuda must be able to identify the engine and its settings.")
                 }
                 Label {
                     visible: katagoSetupDialog.selectedAppImage

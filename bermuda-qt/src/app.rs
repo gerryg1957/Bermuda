@@ -3204,7 +3204,11 @@ impl ffi::BermudaApp {
                 run.provenance.origin.catalogue = origin.catalogue;
                 run.provenance.origin.study_path = origin.study_path;
                 run.provenance.origin.original_sgf_path = origin.original_sgf_path;
-                if previous_run.as_ref().is_some_and(|id| id != &run.run_id) {
+                if run.provenance.incomplete_remote() {
+                    let _ = qt_thread.queue(|mut app| {
+                        app.as_mut().set_whole_game_notice(QString::from("Incomplete remote identity. Starting fresh. Earlier results remain available for review."));
+                    });
+                } else if previous_run.as_ref().is_some_and(|id| id != &run.run_id) {
                     let _ = qt_thread.queue(|mut app| {
                         app.as_mut().set_whole_game_notice(QString::from("This engine or these settings use a different analysis. Your earlier results are still saved."));
                     });
@@ -7048,7 +7052,7 @@ import sys,json
 for line in sys.stdin:
  r=json.loads(line)
  if r.get('action')=='query_version':
-  print(json.dumps({'id':r['id'],'action':'query_version','version':'1.18.1','identity':{'network':'kata1-b18','network_sha256':'net'}}),flush=True)
+  print(json.dumps({'id':r['id'],'action':'query_version','version':'1.18.1','identity':{'network':'kata1-b18','network_sha256':'net','analysis_config_sha256':'cfg'}}),flush=True)
   continue
  if r.get('action'): continue
  turn=len(r['moves'])
