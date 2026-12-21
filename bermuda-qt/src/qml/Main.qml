@@ -1444,7 +1444,7 @@ ApplicationWindow {
             : ""
         height: root.wholeGameReviewTarget.height
         z: 1000
-        returnText: root.reviewFromMoveMap ? qsTr("Return to Move map") : root.reviewFromHorrors ? qsTr("Return to Chamber of Horrors") : root.reviewFromPersonalReport ? qsTr("Return to report card") : root.browserExpanded ? qsTr("Return to database") : qsTr("Return to Study")
+        property string backDestination: root.reviewFromMoveMap ? qsTr("Return to Move map") : root.reviewFromHorrors ? qsTr("Return to Chamber of Horrors") : root.reviewFromPersonalReport ? qsTr("Return to report card") : root.browserExpanded ? qsTr("Return to database") : qsTr("Return to Study")
         onPreviewPosition: function(position) {
             goBoard.previewMarkup = position === null ? null : (position.markup || [])
             if (position === null) { boardPane.applyLoadedPosition(); return }
@@ -1464,7 +1464,7 @@ ApplicationWindow {
             root.wholeGameReviewActive = false
             if (root.reviewFromMoveMap) { root.reviewFromMoveMap = false; root.personalReportActive = true; moveMapDialog.returnToCollection() }
             else if (root.reviewFromHorrors) { root.reviewFromHorrors = false; root.personalReportActive = true; horrorsDialog.returnToCollection() }
-            else if (root.reviewFromPersonalReport) root.openPersonalReport()
+            else if (root.reviewFromPersonalReport) root.personalReportActive = true
         }
         executable: KataGoEngine.program(katagoSettings.engine, katagoSettings.executable,
                                          katagoSettings.remote_executable)
@@ -4274,12 +4274,19 @@ menuBar: MenuBar {
 
     RowLayout {
         id: browserTabStrip
-        visible: !root.navigationHomeVisible && !root.personalReportActive
+        visible: (root.wholeGameReviewActive || !root.navigationHomeVisible) && !root.personalReportActive
         height: visible ? implicitHeight : 0
 
         Button { visible: root.navigationTrial; text: qsTr("Home"); enabled: !root.patternSearchBusy && !gameController.whole_game_busy; onClicked: root.trialHome() }
         Button {
-            visible: root.navigationTrial && (boardPane.investigatingSearch || root.josekiSearchUi !== null)
+            visible: root.wholeGameReviewActive
+            text: qsTr("Back")
+            ToolTip.visible: hovered
+            ToolTip.text: wholeGameReview.inTrial ? qsTr("Restore recorded position") : wholeGameReview.backDestination
+            onClicked: wholeGameReview.back()
+        }
+        Button {
+            visible: root.navigationTrial && !root.wholeGameReviewActive && (boardPane.investigatingSearch || root.josekiSearchUi !== null)
             text: root.josekiSearchUi !== null ? qsTr("Return to joseki") : qsTr("Return to source")
             enabled: !root.patternSearchBusy && !gameController.whole_game_busy
             onClicked: root.trialReturnToSource()
@@ -8464,6 +8471,8 @@ RowLayout {
                 clearContinuationMap()
 
                 if (gameController.showPosition(moveNumber)) {
+                    if (root.wholeGameReviewActive && wholeGameReview.previewActive)
+                        wholeGameReview.returnToGamePosition()
                     applyLoadedPosition()
                 } else {
                     goBoard.stones = []
@@ -9494,26 +9503,7 @@ RowLayout {
                                   if (wholeGameReview.controller !== gameController
                                           || !wholeGameReview.matchesLoaded)
                                       return
-                                  if (wholeGameReview.choosingOwnMove) {
-                                      wholeGameReview.investigatePoint(x, y)
-                                      return
-                                  }
-                                  const played = wholeGameReview.playedMovePoint
-                                  if (played && played.x === x && played.y === y) {
-                                      wholeGameReview.investigatePlayedMove()
-                                      return
-                                  }
-                                  const candidates = wholeGameReview.candidates
-                                  for (let index = 0; index < candidates.length; ++index) {
-                                      const vertex = candidates[index].vertex
-                                      if (vertex && vertex.Point
-                                              && vertex.Point.x === x
-                                              && goBoard.boardSize - 1 - vertex.Point.y === y) {
-                                          if (!wholeGameReview.previewActive || wholeGameReview.previewStep <= 1)
-                                              wholeGameReview.chooseCandidate(index)
-                                          break
-                                      }
-                                  }
+                                  wholeGameReview.boardClick(x, y)
                                   return
                               }
 
@@ -9621,6 +9611,7 @@ RowLayout {
                         Layout.preferredWidth: 0
                         Button {
                             id: returnToJosekiButton
+                            visible: !root.wholeGameReviewActive
                             anchors.left: parent.left
                             anchors.verticalCenter: parent.verticalCenter
                             text: qsTr("Return to joseki")

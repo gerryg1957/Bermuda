@@ -36,3 +36,24 @@ context.console = {warn() {}};
 open({gameId: 42, analysisAction: 'resume'});
 assert.deepEqual(calls, ['prepare', 'cancel']);
 console.log('PASS: normal Study entry, review/start/resume/progress routes and failed replacement/load');
+
+// Back from a trial is handled by the panel. Only ordinary Back emits leaveReview.
+const leave = source.match(/onLeaveReview: (\{[\s\S]*?\n        \})/)[1];
+const leaveReview = vm.runInContext('(function() ' + leave + ')', context);
+context.moveMapDialog = {returnToCollection() { calls.push('map') }};
+context.horrorsDialog = {returnToCollection() { calls.push('horrors') }};
+context.gameController.move_number = 24;
+for (const origin of ['study', 'report', 'map', 'horrors']) {
+  calls = [];
+  Object.assign(context.root, {
+    wholeGameReviewActive: true, personalReportActive: false,
+    reviewFromPersonalReport: origin === 'report',
+    reviewFromMoveMap: origin === 'map', reviewFromHorrors: origin === 'horrors'
+  });
+  leaveReview();
+  assert.equal(context.root.wholeGameReviewActive, false);
+  assert.equal(context.root.personalReportActive, origin !== 'study');
+  if (origin === 'report') assert.equal(context.root.lastReportMove, 24);
+  assert.deepEqual(calls, ['map', 'horrors'].includes(origin) ? [origin] : []);
+}
+console.log('PASS: Back to Study, Report Card, Move Map and Chamber of Horrors');

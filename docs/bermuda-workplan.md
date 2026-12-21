@@ -2,7 +2,7 @@
 
 **Status:** Canonical project-wide work plan.
 
-**Last updated:** 20 December 2026.
+**Last updated:** 21 December 2026.
 
 ## 17 December 2026 — Consolidation review
 
@@ -41,6 +41,91 @@ Keep BQI research separate. No replacement calculation or retrospective
 rescoring has been approved. The existing packaging hold remains in force.
 
 ## Latest workflow update
+
+21 December 2026 — Review search budget (Parts 7–9 and P1-06, implemented
+for review). Multiplying saved visits by five caused unintended requests of
+63,905 and 100,000 visits. The deeper budget now starts at 1,000 and only
+explicit edits change the saved preference. Standard, batch and whole-game
+settings remain separate. Review reuses sufficient evidence or explains why
+the search is disabled. Remote safeguards, historical evidence, scoring,
+ranking and the original assessment are unchanged.
+
+Disposable offscreen checks passed for repeated investigation, exact requests
+and preference persistence across two processes (`bash tests/review-budget.sh`).
+Both existing embedded QML fixtures and the Review entry script passed.
+PySide6 was unavailable for the full Python harnesses. Seven desktop, 32 game
+analysis and three batch tests passed. The Review panel passed qmllint6.
+The release desktop build passed with the existing unused Rust import warning.
+Interactive acceptance remains open.
+
+21 December 2026 — Whole-game Review simplification (Parts 7–9, implemented
+for review). Review opens with the graph and compact A–E table. Summary
+remains the second tab. **Find significant moves** opens the existing ranked
+list and collapses after navigation, retaining filters and scroll position.
+**Investigate highlighted move** follows the table selection, initially A
+when available. Board marker guidance moved to tooltips. The earlier
+candidate ordering, safeguards, analysis and original assessment are unchanged.
+
+Six desktop candidate tests, 32 core analysis tests and the Review entry
+script passed. Disposable offscreen qml6 checks covered both embedded QML
+fixtures, decision navigation, filter and scroll retention and five visible
+rows at 420 × 720 and 640 × 650. PySide6 was unavailable for the Python
+harness. qmllint6, diff checks and the release desktop build passed with the
+existing unused Rust import warning. Interactive acceptance remains open.
+
+21 December 2026 — [Candidate moves in Review](whole-game-analysis.md#candidate-ordering)
+implemented for review (Parts 7–9, P1-03, P1-06 and P1-14). The table and
+board share A–E. A stays vacant without a validated recommendation. B–E
+follow original candidate visits. Selecting a row changes the list highlight
+and names the move on the investigation button. Hidden candidates remain
+available for played moves and explicit trials. The Decisions tab, underlying
+evidence, BQI and the historical assessment are unchanged.
+
+Six desktop and 32 core tests passed. The real-engine test stayed ignored.
+Disposable offscreen qml6 fixtures exercised A–E, missing preferences, pass,
+hidden refinements, manual replies, undo and Study saving. The five rows
+aligned at 420 pixels. PySide6 was unavailable, so only the embedded QML
+ran from the Python fixtures. The Review entry script, qmllint6, diff check
+and release desktop build passed with an existing unused Rust import warning.
+Interactive acceptance remains open.
+
+21 December 2026 — Review navigation and continuation follow-up (Parts 7–9,
+implemented for review). Interactive testing found that investigation controls
+moved between tabs or disappeared below the fold. Home and Back now share the
+top left. Back restores the recorded decision from a trial, then returns to
+the originating activity. Investigation and stepping controls stay above the
+graph. A legal click on a preview starts a temporary branch at that step.
+Undoing all manual moves restores stepping. The heading follows the trial
+while graph and score identify the recorded game. Saving remains explicit.
+
+Disposable verification passed for six desktop candidate tests and 33 core
+tests. Offscreen Qt 6 fixtures exercised toolbar actions, candidate and played
+move previews, explicit trials, branching, pass, undo, failed and successful
+saves and Back. The entry script checked all four return destinations.
+PySide6 was unavailable, so the embedded QML ran directly with qml6.
+Qt 6 lint, the diff check and the release desktop build passed with existing
+application import and unused import warnings. Interactive acceptance and
+live engine verification remain open. No change to the historical assessment.
+
+21 December 2026 — [Manual continuations in Review](whole-game-analysis.md#play-your-own-continuation-in-review)
+implemented for review (Parts 7–9, workflow only). Players can now try replies
+at any displayed step before deciding whether to create a Study variation.
+Review replays the suggested prefix and manual moves on a temporary board.
+Return or navigation discards them. Explicit saving uses the existing Study
+edit and revision checks. A failed save keeps the experiment available.
+The original assessment and analysis evidence remain unchanged.
+
+Deferred for separate review — KataGo on an unsaved experiment needs a
+temporary request and result path. The existing focused search appends one
+move to the recorded history and saves a refinement against that decision.
+
+Eight focused desktop tests and five core tests passed with disposable
+fixtures. Offscreen Qt 6 checks covered manual play, undo, navigation,
+report replacement, failed saves, button handlers and recorded markers.
+The QML fixtures ran directly because PySide6 was unavailable. The Review
+entry script, diff check, Qt 6 lint and release desktop build passed with
+existing application import and unused import warnings. Interactive acceptance
+and live KataGo testing remain outstanding.
 
 20 December 2026 — P1-03 accepted and implemented for review. Review and
 focused replies used visit counts with different tie rules while other views

@@ -2,9 +2,12 @@
 
 Open a personal game, a selected professional game, or a Study. In Study, choose **KataGo → Whole game…**. Select the visit budget per position, komi and rules,
 then **Start analysis** (or **Resume analysis** for a partial report). The review workspace covers the area left of the board, including the game tree;
-the board and divider keep their sizes. **Return to database** or **Return to
-Study** reveals the previous view without resetting its search. Returning does
-not pause an active analysis; use **Pause** first when desired. Japanese rules are an explicit initial assumption,
+the board and divider keep their sizes. Use **Back** beside **Home** to leave
+a trial and restore the same recorded decision. From ordinary Review, **Back**
+reveals Study, the database, Report Card, Chamber of Horrors or Move Map,
+depending on where you started. Leaving Review keeps whole-game analysis
+running. Use **Pause** to suspend it. Back during a focused investigation
+requests cancellation and clears the pending trial. Japanese rules are an explicit initial assumption,
 not inferred from SGF. Analysis covers position zero through the last position
 of the loaded line; for branched Studies this is the selected replay line.
 
@@ -94,18 +97,24 @@ hides the previous report; starting analysis reuses matching checkpoints. If
 another game is still being analysed, pause it before starting the new game.
 
 Switch the graph between Black-perspective score and Black win probability. Click a saved point to visit
-that position; the decision list takes you to the position **before** the
-chosen move. Navigation verifies the currently loaded replay line against the
-analysed snapshot so a report cannot silently navigate another game. The **Candidate moves** tab shows the five most visited candidates plus any recommendation or refined candidate outside that group, with
-Black-perspective estimates and first-move coordinates. Lettered markers
-identify their first moves on the board; selecting a row highlights its marker.
+that position. The default **Review** tab shows candidates immediately.
+Expand **Find significant moves** to browse decisions by colour and rank
+them by win-chance drop (at least 5 percentage points) or point loss (at
+least 1 point). Selecting a decision closes the list and shows candidates
+**before** the chosen move. Reopening the list restores its filters and
+scroll position. Navigation verifies the currently loaded replay line against the
+analysed snapshot so a report cannot silently navigate another game.
+The candidate table shows up to five moves with the same A–E letters
+as the board. Each row gives the coordinate, estimated lead for Black or
+White, Black’s estimated win chance and original candidate visits. Selecting
+a row highlights it in the table and leaves the board markers unchanged.
 Pass candidates have no board marker. The AI checkbox hides these suggestions.
 The **Summary** tab counts estimated loss bands for each colour, treating
 negative losses as zero for grouping. Engine and network provenance is available under **Analysis details**.
 
 Estimated loss is the difference between adjacent position scores, signed for
 the player who moved. Negative values are retained in storage. The list shows
-the largest 20 estimates of at least one point. These are noisy comparisons of
+up to 20 decisions matching the selected threshold and colour. These are noisy comparisons of
 two independent searches, particularly at low visits, not definitive mistake
 labels. Final positions (including passes) are analysed, but resignation is
 not treated as a move. The visit budget is the requested maximum per position.
@@ -141,11 +150,15 @@ Real-engine and full-application checks are separate acceptance work.
 ## Preview and save suggested continuations
 
 The default is a small set of candidate next moves, with matching lettered
-board markers and Black-perspective estimates. Click a board letter or a row
-to preview that move immediately; **Return to position** restores the source position.
-Other candidate letters remain available during a single-move preview.
-Selecting another candidate lets the player compare alternatives. Preview
-uses a temporary board and does not edit the game or move its slider.
+board markers and Black-perspective estimates. Click a board letter to
+preview a candidate. The square marks the recorded move. Click it or
+choose **Investigate played move** to explore the game continuation.
+Use **Investigate highlighted move** to preview the selected row. A is
+highlighted by default when available. If A is absent, select a row first.
+Use **Why not this?** to try a move of your own. These controls stay above
+the graph. Hover over **Show AI suggestions** for the board marker key.
+During a preview the board accepts replies. Use **Back** to restore the
+recorded markers. The preview leaves the game and its slider unchanged.
 
 After pausing/completing analysis, **Save move to study** adds only the chosen
 next move as one undoable edit. It follows
@@ -153,14 +166,32 @@ an existing matching move rather than duplicating it and preserves existing
 comments and sibling variations. The normal Study Library copy-on-write path
 protects imported games and external SGFs.
 
-Long engine sequences are supporting detail, hidden by default. **Explore engine
-continuation (optional)** shows the line as numbered stones on the existing board.
-Previous/Next and a slider replay it from the source position, including captures
-and passes. Captured stones lose their labels; passes appear in the move counter.
-Candidate letters are hidden beyond the first move; selecting another row returns
-to a single-move preview. A separate **Save engine
-line to study** action. That explicitly saves the whole line. Neither candidate
-estimates nor a principal variation are presented as instructions for the player.
+Use **Explore KataGo’s reply** to show the numbered continuation.
+Previous, Next and the slider replay it from the source position, including
+captures and passes. Captured stones lose their labels. Passes count as moves.
+Candidate letters are hidden throughout a preview. Selecting a different
+row restores the board markers until you start the next investigation. **Save engine line to
+study** saves the entire suggested line, even if you stopped partway through.
+
+### Play your own continuation in Review
+
+1. Pause analysis or let it finish. Preview a candidate, investigate the played
+   move or use **Why not this?** and wait for the trial to appear.
+2. Click a legal empty point or choose **Pass** to play directly on the
+   displayed board. You can start at the end, step back to any intermediate
+   position or use step zero to replace the first move. Colours alternate.
+   Numbers mark engine moves and M1, M2… mark your replies. Passes count too.
+   **Undo** removes one reply. Undoing all replies restores engine stepping.
+3. **Back** discards the trial and restores the same decision. Changing the
+   recorded position, replacing the report or leaving Review also discards it.
+4. To keep the line instead, play at least one manual move and choose
+   **Save variation to Study**. This opens Study with the displayed suggestion
+   up to your starting step followed by your remaining moves. A failed save
+   leaves the experiment open for retry.
+
+The graph, estimates and decision still refer to the recorded game. Deeper
+search and **Why not this?** are available again after returning. To analyse
+the experimental position, save it to Study and analyse that position there.
 
 **Bermuda organises evidence; KataGo evaluates; the player investigates.**
 
@@ -168,12 +199,16 @@ estimates nor a principal variation are presented as instructions for the player
 
 Review, quick suggestions, Chamber of Horrors and Move Map share one
 recommendation. For new searches this is the [validated candidate](katago-integration.md#candidate-evidence)
-with KataGo's unique `order: 0`. Review assigns letters by original visits,
-breaking ties in response order. The recommendation can have any letter.
+with KataGo's unique `order: 0`. Review reserves A for this move, even if
+it received fewer visits. B–E follow original candidate visits in descending
+order, breaking ties in response order. Selection and deeper searches leave
+these letters unchanged. The report retains all other candidates. Investigating
+a played move or trying a move can reuse evidence outside the table.
 A focused search uses its own preferred reply to extend the investigated
 move. Its estimates and visits never change the original recommendation.
 
-Without a confirmed preference, valid alternatives remain available.
+Without a confirmed preference, Review leaves A vacant. Select a valid
+alternative from B–E to enable the investigation button.
 Chamber omits the recommendation marker, Move Map omits the comparison
 and a focused continuation stops at the investigated move. Root estimates
 and decision losses remain available.
@@ -188,17 +223,25 @@ be recovered. Opening old runs or snapshots does not rewrite them.
 
 ### Deeper candidate investigation
 
-Select a candidate and use **Analyse this candidate more deeply**. The visit
-budget defaults to at least 1,000 (or five times its current visits), up to
-100,000. Pause whole-game analysis first. **Stop** cancels the focused search
-and retains previous results.
+**Deeper search budget** starts at 1,000 visits. Set it explicitly between
+10 and 100,000. Review remembers your choice across sessions, independently
+of standard, batch and whole-game budgets. Selecting moves, receiving results,
+navigating and reopening games leave it unchanged.
+
+**Investigate highlighted move** previews the saved line. **Investigate played
+move** and **Why not this?** reuse matching evidence at or above the budget,
+otherwise they request exactly the displayed number of visits. For an explicit
+search, select a candidate and choose **Analyse this candidate more deeply**.
+When the button reads **Saved visits meet this budget**, the existing evidence
+is sufficient and no search starts. Pause whole-game analysis first. **Stop**
+cancels the focused search and retains previous results.
 
 The request includes the original game history followed by the selected move.
 KataGo therefore searches the replies to that move, even if it originally gave
-the move little attention. Completed results update that candidate's estimate,
-graphical continuation and displayed count. Review labels this count as root
-visits after the move. Hover over a refined engine candidate to see its
-original candidate visits. A trial outside the saved list has no such count.
+the move little attention. Completed results update that candidate's estimate
+and graphical continuation. The table keeps the original candidate visits.
+The selected move’s details show the deeper search’s root visits after the
+move separately. A trial outside the saved list has no original count.
 The focused request budget cannot be inferred from the result. Letters,
 whole-game totals, the score graph and the decisions list stay unchanged.
 
@@ -262,11 +305,11 @@ counts remain in the candidate rows. A focused search's root visit count
 does not promote that move to the unrestricted search recommendation.
 
 **Why not this?** restores the source position and lets the player click a
-legal move, or choose **Try pass**, for investigation at the deeper-search visit
+legal move, or choose **Pass**, for investigation at the deeper-search visit
 budget. Occupied points, suicide and ko are rejected before starting the worker.
 No study move is inserted. On completion, an additional move not in the original
-candidate list is shown in purple as **Your idea**, automatically selected and
-previewed. It supports the same graphical continuation, deeper analysis and
+candidate list is automatically previewed as **Your idea**
+outside the table. It supports the same graphical continuation, deeper analysis and
 explicit saving into Study. Completed investigations are retained in saved
 reports; comments distinguish player-proposed moves from engine suggestions.
 
@@ -350,7 +393,7 @@ letters and recommendation colours remain visible. Clicking the square invokes
 Investigate played move. The text beside the board identifies the move and colour.
 A pass is identified in text only. The square is independent of Show AI suggestions
 and disappears while choosing a trial or previewing a continuation, at the end of
-the record, and in current-position-only analysis. It uses the same coordinate
+the record, and when no matching move metadata is available. It uses the same coordinate
 transform as the stones, including board rotations/reflections.
 
 Verification: core rank import/recovery/export and additive-column migration tests,

@@ -1,3 +1,4 @@
+import QtCore
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
@@ -14,6 +15,12 @@ Frame {
     // The KataGo engine choice: "remote" with its name, or local.
     property string engine: ""
     property string remoteName: ""
+    Settings {
+        id: reviewSettings
+        location: StandardPaths.writableLocation(StandardPaths.ConfigLocation) + "/moyodb.ini"
+        category: "Review"
+        property int deeperVisitBudget: 1000
+    }
     property int visitBudget: 200
     property string standardRules: "japanese"
     signal useReference(string reference, int visits, string rules)
@@ -32,7 +39,8 @@ Frame {
             .arg((d.win_before * 100).toFixed(1)).arg((d.win_after * 100).toFixed(1))
             + (d.already_unlikely ? qsTr(" · Already at ≤5% before this move; this is not necessarily where the game was lost.") : "")
     }
-    property string returnText: qsTr("Return")
+    readonly property var lastVariationMove: experimenting ? manualMoves[manualMoves.length - 1]
+        : chosenCandidate && previewStep ? (chosenCandidate.principal_variation || [chosenCandidate.vertex])[previewStep - 1] : null
     property bool showSuggestions: true
     property bool showWinRate: false
     property int selectedCandidate: -1
@@ -45,7 +53,8 @@ Frame {
     property int pendingWhyTurn: -1
     property string investigatingMove: ""
     property string activeTrialVertex: ""
-    readonly property var recommendedCandidate: candidates.find(function(c) { return c.recommended }) || null
+    readonly property var recommendedCandidate: recommendations.find(c => c.recommended) || null
+    readonly property var investigationTarget: recommendations[selectedCandidate] || recommendedCandidate
     function candidateEstimate(c) {
         if (!c || !currentResult) return ""
         const black = currentResult.current_player === "Black"
@@ -54,12 +63,11 @@ Frame {
             .arg(((black ? c.win_rate : 1 - c.win_rate) * 100).toFixed(1))
     }
     function clearOwnMove() { activeTrialVertex = ""; investigatingMove = ""; choosingOwnMove = false; pendingWhyVertex = ""; pendingWhyTurn = -1 }
-    function candidateLabel(index) { if (candidates[index] && candidates[index].user_move) return qsTr("Your trial"); return index < 26 ? String.fromCharCode(65 + index) : String(index + 1) }
     function investigatePoint(x, y) {
-        if (!choosingOwnMove || !currentResult || !matchesLoaded) return
+        if (!choosingOwnMove || !canInvestigate) return
         const vertex = x === -1 && y === -1 ? "Pass" : {Point: {x: x, y: report.board_size - 1 - y}}
         activeTrialVertex = JSON.stringify(vertex)
-        const saved = (currentResult.candidates || []).find(function(c) {
+        const saved = evidence.find(function(c) {
             return JSON.stringify(c.vertex) === panel.activeTrialVertex && c.visits >= deeperVisits.value
         })
         if (saved) {
@@ -85,7 +93,43 @@ Frame {
     onPreviewStateChanged: previewPosition(previewState)
     onVisibleChanged: if (!visible) { endPreview(); clearOwnMove() }
     onMatchesLoadedChanged: if (!matchesLoaded) { endPreview(); clearOwnMove() }
-    function endPreview() { previewState = null; previewStep = 0 }
+    // Freeze previewStep only after a legal reply. Undoing the last reply restores stepping.
+    property var manualMoves: []
+    readonly property bool experimenting: manualMoves.length > 0
+    readonly property bool inTrial: previewActive || choosingOwnMove || pendingWhyVertex.length > 0
+    readonly property bool canInvestigate: !!currentResult && matchesLoaded && !analysisBusy && !experimenting
+    function back() {
+        if (inTrial) returnToGamePosition()
+        else leaveReview()
+    }
+    function boardClick(x, y) {
+        if (!matchesLoaded) return
+        if (choosingOwnMove) return investigatePoint(x, y)
+        if (previewActive) return playExperiment(x, y)
+        if (pendingWhyVertex.length) return
+        if (playedMovePoint && playedMovePoint.x === x && playedMovePoint.y === y)
+            return investigatePlayedMove()
+        const index = candidates.findIndex(function(c) {
+            const point = c.vertex && c.vertex.Point
+            return point && point.x === x && panel.report.board_size - 1 - point.y === y
+        })
+        if (index >= 0) chooseCandidate(index)
+    }
+    function endPreview() {
+        if (experimenting) startError = ""
+        manualMoves = []
+        previewState = null
+        previewStep = 0
+    }
+    function playExperiment(x, y) {
+        if (!previewActive || analysisBusy) return
+        const vertex = x === -1 && y === -1 ? "Pass" : {Point: {x: x, y: report.board_size - 1 - y}}
+        previewCandidate(previewStep, manualMoves.concat([vertex]))
+    }
+    function undoExperiment() {
+        if (experimenting)
+            previewCandidate(previewStep, manualMoves.slice(0, -1))
+    }
     function returnToGamePosition() {
         // Clear the pending selection before stopping: a late result must not
         // reopen its preview after the player has returned to the game.
@@ -94,34 +138,40 @@ Frame {
         selectedCandidate = -1
         deeperRequested = false
         startError = ""
-        tabs.currentIndex = 1
         if (controller && controller.candidate_analysis_busy) controller.pauseWholeGame()
     }
     function chooseCandidate(index) {
-        const selected = candidates[index]
-        if (!selected) return
-        if (!selected.user_move) activeTrialVertex = ""
+        if (selectCandidate(index))
+            previewCandidate(showEngineLine ? continuationLength : 1)
+    }
+    function selectCandidate(index) {
+        if (!candidates[index] || experimenting) return false
+        if (index < recommendations.length) activeTrialVertex = ""
         choosingOwnMove = false
         pendingWhyVertex = ""
         endPreview()
-        selectedCandidate = candidates.findIndex(function(c) { return c.sourceIndex === selected.sourceIndex })
-        deeperVisits.value = Math.min(100000, Math.max(1000, chosenCandidate ? chosenCandidate.visits * 5 : 1000))
-        previewCandidate(showEngineLine ? continuationLength : 1)
+        selectedCandidate = index
+        return true
     }
-    function previewCandidate(step) {
+    function previewCandidate(step, moves) {
         if (!chosenCandidate || !matchesLoaded) return
-        const data = JSON.parse(controller.previewWholeGameCandidate(selectedTurn, chosenCandidate.sourceIndex, step))
+        if (experimenting && moves === undefined) return
+        const data = JSON.parse(controller.previewWholeGameCandidate(
+            selectedTurn, chosenCandidate.sourceIndex, step, JSON.stringify(moves || [])))
         if (!data.stones) { startError = controller.error_message; return }
         startError = ""
+        if (moves !== undefined) manualMoves = moves
         previewStep = step
         previewState = data
     }
     function saveCandidate(fullLine) {
         if (!chosenCandidate) return
         const turn = selectedTurn, index = chosenCandidate.sourceIndex
-        endPreview()
-        if (controller.saveWholeGameCandidate(turn, index, fullLine === true)) savedContinuation()
-        else startError = controller.error_message
+        const steps = experimenting ? previewStep : fullLine ? continuationLength : 1
+        if (controller.saveWholeGameCandidate(turn, index, steps, JSON.stringify(manualMoves))) {
+            endPreview()
+            savedContinuation()
+        } else startError = controller.error_message
     }
     property var gameIdentity
     property string gameTitle: ""
@@ -181,19 +231,28 @@ Frame {
     }
     readonly property bool analysisBusy: controller !== null && controller.whole_game_busy
     readonly property bool canStartAnalysis: controller !== null && !controller.whole_game_busy && !controller.katago_analysis_in_progress
-    property var candidates: {
+    // Keep the report index for preview, refinement and Study saves.
+    readonly property var evidence: (currentResult ? currentResult.candidates || [] : [])
+        .map((c, index) => Object.assign({}, c, {sourceIndex: index}))
+    function candidateVisits(c) { return c.ranking_visits === undefined ? c.visits : c.ranking_visits }
+    readonly property var recommendations: {
         if (!currentResult) return []
-        const all = (currentResult.candidates || []).map(function(c, index) { return Object.assign({}, c, {sourceIndex: index}) })
-        function rank(c) { return c.ranking_visits === undefined ? c.visits : c.ranking_visits }
-        const engine = all.filter(function(c) { return !c.user_move }).sort(function(a,b) { return rank(b) - rank(a) || a.sourceIndex - b.sourceIndex })
-        const primary = engine.slice(0,5)
-        const preferred = currentResult.preferred_index
-        const extra = engine.slice(5).filter(function(c) { return c.focused || c.sourceIndex === preferred })
-        const own = all.filter(function(c) {
-            return c.user_move && panel.activeTrialVertex.length > 0
-                && JSON.stringify(c.vertex) === panel.activeTrialVertex
-        })
-        return primary.concat(extra, own).map(function(c) { return Object.assign({}, c, {recommended: c.sourceIndex === preferred}) })
+        const engine = evidence.filter(c => !c.user_move)
+        const preferred = engine.find(c => c.sourceIndex === currentResult.preferred_index)
+        const alternatives = engine.filter(c => c !== preferred)
+            .sort((a, b) => candidateVisits(b) - candidateVisits(a) || a.sourceIndex - b.sourceIndex)
+        // A stays vacant when the original preference failed validation.
+        const rows = preferred ? [preferred] : []
+        return rows.concat(alternatives.slice(0, 4)).map((c, i) => Object.assign({}, c, {
+            letter: "ABCDE"[i + (preferred ? 0 : 1)], recommended: c === preferred
+        }))
+    }
+    // A played move or explicit trial can reuse evidence outside the table.
+    readonly property var candidates: {
+        if (!activeTrialVertex.length) return recommendations
+        const trial = evidence.find(c => JSON.stringify(c.vertex) === activeTrialVertex)
+        return trial && !recommendations.some(c => c.sourceIndex === trial.sourceIndex)
+            ? recommendations.concat([trial]) : recommendations
     }
     property var decisions: (report.decisions || []).filter(function(d) {
         return (decisionRanking.currentIndex === 0 ? d.win_loss >= 5 : d.estimated_loss >= 1) && (colourFilter.currentIndex === 0
@@ -219,13 +278,12 @@ Frame {
                 userMove: true, pending: true, selected: true,
                 black: currentResult.current_player === "Black", label: "?"}]
         }
-        if ((previewActive && previewStep > 1) || !showSuggestions || !matchesLoaded || !currentResult
+        if (previewActive || !showSuggestions || !matchesLoaded || !currentResult
                 || controller.move_number !== selectedTurn) return []
-        return candidates.map(function(c, index) {
+        return recommendations.map(function(c) {
             if (!c.vertex || !c.vertex.Point) return null
             return { x: c.vertex.Point.x, y: report.board_size - 1 - c.vertex.Point.y,
-                visits: c.visits, label: c.user_move ? "?" : candidateLabel(index), recommended: c.recommended, userMove: c.user_move,
-                selected: index === selectedCandidate }
+                visits: candidateVisits(c), label: c.letter, recommended: c.recommended }
         }).filter(function(p) { return p !== null })
     }
     // Separate from candidates: the recorded move is evidence, not an engine ranking.
@@ -236,7 +294,8 @@ Frame {
         return {x: recordedMove.vertex.Point.x, y: report.board_size - 1 - recordedMove.vertex.Point.y}
     }
     function investigatePlayedMove() {
-        if (!recordedMove || !currentResult || !matchesLoaded || !controller || controller.whole_game_busy) return
+        if (!recordedMove || !canInvestigate) return
+        returnToGamePosition()
         const vertex = recordedMove.vertex
         choosingOwnMove = true
         if (vertex === "Pass") investigatePoint(-1, -1)
@@ -254,11 +313,38 @@ Frame {
         if (v === "Pass") return qsTr("pass")
         return v && v.Point ? "ABCDEFGHJKLMNOPQRST"[v.Point.x] + (v.Point.y + 1) : "?"
     }
+    component CandidateColumns: Row {
+        id: columns
+        property var candidate: null
+        property bool selected: false
+        readonly property var cells: candidate
+            ? [candidate.letter, panel.vertexName(candidate.vertex), panel.scoreName(candidate.score_lead),
+               (candidate.win_rate * 100).toFixed(1) + "%", Visits.count(panel.candidateVisits(candidate))]
+            : ["", qsTr("Move"), qsTr("Score"), qsTr("Black win"), qsTr("Visits")]
+        readonly property string description: cells.join(" · ")
+        Repeater {
+            model: columns.cells
+            Label {
+                required property int index
+                required property string modelData
+                width: columns.width * [0.09, 0.17, 0.23, 0.28, 0.23][index]
+                text: modelData
+                horizontalAlignment: index < 2 ? Text.AlignLeft : Text.AlignRight
+                font.bold: !columns.candidate || columns.selected
+                wrapMode: Text.Wrap
+            }
+        }
+    }
     function scoreName(value) { return (value >= 0 ? "B +" : "W +") + Math.abs(value).toFixed(1) }
+    function showCandidates() {
+        tabs.currentIndex = 0
+        finder.checked = false
+        details.contentItem.contentY = 0
+    }
     function showReportDecision(move) {
         reportDecisionMove = move
         selectTurn(move - 1)
-        tabs.currentIndex = 1
+        showCandidates()
     }
     function selectTurn(turn) {
         const wanted = Math.max(0, Math.min(results.length - 1, turn))
@@ -288,7 +374,7 @@ Frame {
         navigationNotice.text = ""
         selectedCandidate = -1
         selectedTurn = controller ? controller.move_number : 0
-        tabs.currentIndex = positionOnly ? 1 : 0
+        showCandidates()
         if (matchesLoaded && report.total && (!positionOnly || report.focus_turn === selectedTurn)) {
             visits.value = report.visits
             komiInput.text = String(report.komi)
@@ -367,11 +453,15 @@ Frame {
         }).length
     }
     onResultsChanged: graph.requestPaint()
-    onSelectedTurnChanged: graph.requestPaint()
+    onSelectedTurnChanged: {
+        graph.requestPaint()
+        if (details && details.contentItem) details.contentItem.contentY = 0
+    }
     onShowWinRateChanged: graph.requestPaint()
     Connections {
         target: panel.controller
         function onWhole_game_reportChanged() {
+            if (panel.experimenting) panel.returnToGamePosition()
             Qt.callLater(function() {
                 if (panel.pendingWhyVertex.length && panel.pendingWhyTurn === panel.selectedTurn && panel.matchesLoaded) {
                     const index = panel.candidates.findIndex(function(c) { return JSON.stringify(c.vertex) === panel.pendingWhyVertex })
@@ -419,49 +509,26 @@ Frame {
         }
     }
     contentItem: ColumnLayout {
-        spacing: 8
-        RowLayout {
-            Layout.fillWidth: true
-            Label { text: panel.positionOnly ? qsTr("Review position %1").arg(panel.selectedTurn) : qsTr("Review game"); font.bold: true; Layout.fillWidth: true }
-            Button { text: panel.returnText; onClicked: panel.leaveReview(); ToolTip.visible: hovered; ToolTip.text: qsTr("Return to the previous database or Study view") }
-        }
-        Label { Layout.fillWidth: true; wrapMode: Text.Wrap; text: (panel.rankedGameTitle || qsTr("Current game")) + (panel.controller ? qsTr(" · %1 moves").arg(panel.controller.move_count) : "") + (panel.gameIdentity && panel.gameIdentity.recordedResult ? " · " + panel.gameIdentity.recordedResult : "") }
+        spacing: 4
+        Label { Layout.fillWidth: true; wrapMode: Text.Wrap; text: (panel.myColour ? qsTr("You: %1 · ").arg(panel.myColour) : "") + (panel.rankedGameTitle || qsTr("Current game")) + (panel.controller ? qsTr(" · %1 moves").arg(panel.controller.move_count) : "") + (panel.gameIdentity && panel.gameIdentity.recordedResult ? " · " + panel.gameIdentity.recordedResult : "") }
         Label {
             objectName: "recordedMoveHeading"
             Layout.fillWidth: true; wrapMode: Text.Wrap; font.bold: true
-            text: (panel.myColour ? qsTr("You: %1 · ").arg(panel.myColour) : "")
-                + (panel.recordedMove ? qsTr("Before move %1 · %2 played %3")
+            text: panel.choosingOwnMove ? qsTr("Choose a point or Pass · Back cancels")
+                : panel.previewActive && panel.chosenCandidate && panel.currentResult
+                ? qsTr("Exploring %1 %2 (%3) · Variation move %4 · %5 to play")
+                    .arg(panel.currentResult.current_player).arg(panel.selectedTurn + 1)
+                    .arg(panel.vertexName(panel.chosenCandidate.vertex))
+                    .arg(panel.previewStep + panel.manualMoves.length).arg(panel.previewState.nextPlayer)
+                    + (panel.lastVariationMove === "Pass" ? qsTr(" · Pass") : "")
+                : (panel.recordedMove ? qsTr("Move %1 · %2 played %3")
                     .arg(panel.selectedTurn + 1).arg(panel.recordedMove.colour).arg(panel.vertexName(panel.recordedMove.vertex))
                     : panel.controller && panel.selectedTurn === panel.controller.move_count ? qsTr("End of recorded game")
                     : qsTr("Before move %1").arg(panel.selectedTurn + 1)
                         + (panel.currentResult ? qsTr(" · %1 to play").arg(panel.currentResult.current_player) : ""))
         }
-        Label {
-            Layout.fillWidth: true
-            wrapMode: Text.Wrap
-            font.bold: true
-            visible: panel.previewActive || panel.pendingWhyVertex.length > 0
-            text: panel.pendingWhyVertex.length > 0
-                ? qsTr("Trying %1 · recorded game unchanged")
-                    .arg(panel.investigatingMove)
-                : qsTr("Trial continuation for %1 · showing %2 of %3 moves · recorded game unchanged")
-                    .arg(panel.chosenCandidate ? panel.vertexName(panel.chosenCandidate.vertex) : "")
-                    .arg(panel.previewStep).arg(panel.continuationLength)
-        }
         RowLayout {
-            Layout.fillWidth: true
-            visible: panel.choosingOwnMove || panel.previewActive || panel.pendingWhyVertex.length > 0
-            Button {
-                text: panel.choosingOwnMove ? qsTr("Cancel choosing move") : qsTr("Back to game position")
-                onClicked: panel.returnToGamePosition()
-            }
-            Label {
-                Layout.fillWidth: true; wrapMode: Text.Wrap
-                text: qsTr("Return here to compare another candidate or continue through the game.")
-            }
-        }
-        RowLayout {
-            visible: panel.reportDecisionMove > 0
+            visible: panel.reportDecisionMove > 0 && panel.selectedTurn + 1 !== panel.reportDecisionMove
             Layout.fillWidth: true
             Label { text: qsTr("Report entry: move %1").arg(panel.reportDecisionMove); Layout.fillWidth: true }
             Button { text: qsTr("Return to this decision"); onClicked: panel.showReportDecision(panel.reportDecisionMove) }
@@ -485,6 +552,7 @@ Frame {
             Layout.fillWidth: true
             Button {
                 objectName: "analysisMenuButton"
+                enabled: !panel.experimenting
                 text: qsTr("Analysis ▾")
                 onClicked: analysisMenu.open()
                 Menu {
@@ -533,7 +601,7 @@ Frame {
                 visible: !panel.analysisBusy && (!panel.report.complete || settings.visible)
                 text: panel.positionOnly ? qsTr("Analyse position") : panel.report.complete ? qsTr("Load / reanalyse")
                     : panel.results.length ? qsTr("Resume") : qsTr("Start analysis")
-                enabled: panel.canStartAnalysis
+                enabled: panel.canStartAnalysis && !panel.experimenting
                 onClicked: panel.startAnalysis()
             }
             Button {
@@ -544,7 +612,10 @@ Frame {
             }
             Label {
                 objectName: "reviewStatus"
-                Layout.fillWidth: true; wrapMode: Text.Wrap; text: panel.reviewStatus
+                Layout.fillWidth: true; wrapMode: Text.Wrap
+                text: panel.previewActive && !panel.analysisBusy && !panel.startError
+                    ? panel.experimenting ? qsTr("Unsaved variation · Back discards it") : qsTr("Click the board to play a reply")
+                    : panel.reviewStatus
                 HoverHandler { id: statusHover }
                 ToolTip.visible: statusHover.hovered
                 ToolTip.text: panel.controller ? panel.controller.whole_game_status : ""
@@ -561,6 +632,72 @@ Frame {
             from: 0; to: panel.report.total || 1; value: panel.report.completed || 0
             visible: panel.analysisBusy || (panel.hasReport && !panel.report.complete)
             indeterminate: panel.analysisBusy && (panel.positionOnly || !panel.report.total || panel.controller.whole_game_preparing === true)
+        }
+        Flow {
+            objectName: "investigationToolbar"
+            Layout.fillWidth: true
+            spacing: 4
+            visible: panel.hasReport
+            Button {
+                text: qsTr("Investigate played move")
+                enabled: panel.canInvestigate && !!panel.recordedMove
+                onClicked: panel.investigatePlayedMove()
+            }
+            Button {
+                text: qsTr("Investigate highlighted move")
+                enabled: panel.canInvestigate && !!panel.investigationTarget
+                onClicked: panel.chooseCandidate(panel.recommendations.indexOf(panel.investigationTarget))
+            }
+            Button {
+                text: qsTr("Why not this?")
+                enabled: panel.canInvestigate && !panel.choosingOwnMove
+                onClicked: {
+                    panel.returnToGamePosition()
+                    panel.choosingOwnMove = true
+                }
+            }
+            Button {
+                text: qsTr("Undo")
+                enabled: panel.experimenting
+                onClicked: panel.undoExperiment()
+            }
+            Button {
+                text: qsTr("Pass")
+                enabled: !panel.analysisBusy && (panel.previewActive || panel.choosingOwnMove)
+                onClicked: panel.boardClick(-1, -1)
+            }
+            Button {
+                text: qsTr("Save variation to Study")
+                enabled: panel.experimenting && !panel.analysisBusy
+                onClicked: panel.saveCandidate(false)
+            }
+        }
+        RowLayout {
+            objectName: "continuationControls"
+            visible: panel.previewActive
+            enabled: !panel.experimenting
+            Layout.fillWidth: true
+            Button {
+                text: qsTr("Previous")
+                enabled: panel.previewStep > 0
+                onClicked: panel.previewCandidate(panel.previewStep - 1)
+            }
+            Slider {
+                Layout.fillWidth: true
+                from: 0
+                to: panel.continuationLength
+                stepSize: 1
+                snapMode: Slider.SnapAlways
+                value: panel.previewStep
+                Accessible.name: qsTr("Engine continuation move")
+                onMoved: panel.previewCandidate(Math.round(value))
+            }
+            Label { text: panel.previewStep + "/" + panel.continuationLength }
+            Button {
+                text: qsTr("Next")
+                enabled: panel.previewStep < panel.continuationLength
+                onClicked: panel.previewCandidate(panel.previewStep + 1)
+            }
         }
         Canvas {
             id: graph
@@ -634,19 +771,25 @@ Frame {
                     Accessible.name: qsTr("Graph measure")
                 }
                 Label {
-                    text: panel.currentResult ? (panel.positionOnly ? qsTr("%1 · Black win estimate %2%").arg(panel.scoreName(panel.currentResult.score_lead)).arg((panel.currentResult.win_rate * 100).toFixed(1))
-                        : panel.showWinRate ? qsTr("Black %1%").arg((panel.currentResult.win_rate * 100).toFixed(1)) : panel.scoreName(panel.currentResult.score_lead)) : qsTr("No saved estimate")
+                    text: (panel.previewActive ? qsTr("Recorded game · ") : "") + (panel.currentResult ? (panel.positionOnly ? qsTr("%1 · Black win estimate %2%").arg(panel.scoreName(panel.currentResult.score_lead)).arg((panel.currentResult.win_rate * 100).toFixed(1))
+                        : panel.showWinRate ? qsTr("Black %1%").arg((panel.currentResult.win_rate * 100).toFixed(1)) : panel.scoreName(panel.currentResult.score_lead)) : qsTr("No saved estimate"))
                 }
             }
             RowLayout {
                 visible: !panel.positionOnly
                 Button { Layout.preferredWidth: Math.max(32, implicitContentWidth + 16); text: "|‹"; Accessible.name: qsTr("First position"); enabled: panel.results.length > 0; onClicked: panel.selectTurn(0) }
                 Button { Layout.preferredWidth: Math.max(32, implicitContentWidth + 16); text: "‹"; Accessible.name: qsTr("Previous position"); enabled: panel.selectedTurn > 0; onClicked: panel.selectTurn(panel.selectedTurn - 1) }
-                Label { text: qsTr("After move %1").arg(panel.selectedTurn) }
+                Label { text: String(panel.selectedTurn) }
                 Button { Layout.preferredWidth: Math.max(32, implicitContentWidth + 16); text: "›"; Accessible.name: qsTr("Next position"); enabled: panel.selectedTurn + 1 < panel.results.length; onClicked: panel.selectTurn(panel.selectedTurn + 1) }
                 Button { Layout.preferredWidth: Math.max(32, implicitContentWidth + 16); text: "›|"; Accessible.name: qsTr("Last saved position"); enabled: panel.results.length > 0; onClicked: panel.selectTurn(panel.results.length - 1) }
             }
-            CheckBox { text: qsTr("Show AI suggestions"); checked: panel.showSuggestions; onToggled: panel.showSuggestions = checked }
+            CheckBox {
+                text: qsTr("Show AI suggestions")
+                checked: panel.showSuggestions
+                onToggled: panel.showSuggestions = checked
+                ToolTip.visible: hovered || visualFocus
+                ToolTip.text: qsTr("Click a lettered circle to investigate a candidate. A marks KataGo’s preferred move. The square marks the played move. Use Why not this? to try another point.")
+            }
             Label {
                 visible: graph.visible && panel.decisions.length > 0
                 width: Math.min(implicitWidth, parent.width)
@@ -657,43 +800,52 @@ Frame {
                     + (colourFilter.currentIndex === 1 ? qsTr(" · Black") : colourFilter.currentIndex === 2 ? qsTr(" · White") : "")
                 HoverHandler { id: decisionLegendHover }
                 ToolTip.visible: decisionLegendHover.hovered
-                ToolTip.text: qsTr("Dots mark up to eight of the highest-ranked moves in Decisions, using its current filters. The dot colour does not indicate the player. Select a Decisions entry to investigate the move.")
+                ToolTip.text: qsTr("Dots mark up to eight of the highest-ranked moves under Find significant moves, using the current filters. The dot colour does not indicate the player.")
             }
         }
         TabBar {
             id: tabs
             visible: !panel.positionOnly
             Layout.fillWidth: true
-            TabButton { text: qsTr("Decisions") }
-            TabButton { text: qsTr("Candidate moves") }
+            objectName: "reviewTabs"
+            onCurrentIndexChanged: if (details && details.contentItem) details.contentItem.contentY = 0
+            TabButton { text: qsTr("Review") }
             TabButton { text: qsTr("Summary") }
         }
-        ColumnLayout {
+        CheckBox {
+            id: finder
+            objectName: "decisionFinder"
             visible: !panel.positionOnly && tabs.currentIndex === 0
+            text: qsTr("Find significant moves")
+            onCheckedChanged: if (!checked) details.contentItem.contentY = 0
+        }
+        ColumnLayout {
+            visible: finder.visible && finder.checked
             Layout.fillWidth: true
-                    RowLayout {
-                        ComboBox { id: decisionRanking; Layout.fillWidth: true; model: [qsTr("Win-chance drops ≥5 percentage points"), qsTr("Point losses ≥1 point")]; onCurrentIndexChanged: graph.requestPaint() }
-                        ComboBox { id: colourFilter; model: [qsTr("Both"), qsTr("Black"), qsTr("White")]; onCurrentIndexChanged: graph.requestPaint() }
-                    }
-                    Row {
-                        id: decisionColumns
-                        // Match the scrollable rows, including their padding and
-                        // any width reserved by the native scrollbar style.
-                        Layout.preferredWidth: Math.max(0, scroller.availableWidth - 24)
-                        Layout.maximumWidth: Layout.preferredWidth
-                        Layout.alignment: Qt.AlignLeft
-                        Layout.leftMargin: 12
-                        spacing: 8
-                        readonly property real valueWidth: Math.max(0, (width - decisionMoveHeading.width - decisionColourHeading.width - 3 * spacing) / 2)
-                        Label { id: decisionMoveHeading; objectName: "decisionMoveHeading"; text: qsTr("Move"); width: Math.max(50, implicitWidth + 8); font.bold: true }
-                        Label { id: decisionColourHeading; objectName: "decisionColourHeading"; text: qsTr("Colour"); width: Math.max(70, implicitWidth + 8); font.bold: true }
-                        Label { objectName: "decisionLossHeading"; text: qsTr("Points lost"); width: decisionColumns.valueWidth; horizontalAlignment: Text.AlignRight; font.bold: true }
-                        Label { objectName: "decisionWinHeading"; text: qsTr("Win-chance drop"); width: decisionColumns.valueWidth; horizontalAlignment: Text.AlignRight; font.bold: true }
-                    }
+            RowLayout {
+                ComboBox { id: decisionRanking; Layout.fillWidth: true; model: [qsTr("Win-chance drops ≥5 percentage points"), qsTr("Point losses ≥1 point")]; onCurrentIndexChanged: graph.requestPaint() }
+                ComboBox { id: colourFilter; model: [qsTr("Both"), qsTr("Black"), qsTr("White")]; onCurrentIndexChanged: graph.requestPaint() }
+            }
+            Row {
+                id: decisionColumns
+                // Match the scrollable rows, including their padding and
+                // any width reserved by the native scrollbar style.
+                Layout.preferredWidth: Math.max(0, scroller.availableWidth - 24)
+                Layout.maximumWidth: Layout.preferredWidth
+                Layout.alignment: Qt.AlignLeft
+                Layout.leftMargin: 12
+                spacing: 8
+                readonly property real valueWidth: Math.max(0, (width - decisionMoveHeading.width - decisionColourHeading.width - 3 * spacing) / 2)
+                Label { id: decisionMoveHeading; objectName: "decisionMoveHeading"; text: qsTr("Move"); width: Math.max(50, implicitWidth + 8); font.bold: true }
+                Label { id: decisionColourHeading; objectName: "decisionColourHeading"; text: qsTr("Colour"); width: Math.max(70, implicitWidth + 8); font.bold: true }
+                Label { objectName: "decisionLossHeading"; text: qsTr("Points lost"); width: decisionColumns.valueWidth; horizontalAlignment: Text.AlignRight; font.bold: true }
+                Label { objectName: "decisionWinHeading"; text: qsTr("Win-chance drop"); width: decisionColumns.valueWidth; horizontalAlignment: Text.AlignRight; font.bold: true }
+            }
         }
         ScrollView {
             id: scroller
-            objectName: "reviewDetails"
+            objectName: "decisionList"
+            visible: finder.visible && finder.checked
             Layout.fillWidth: true
             Layout.fillHeight: true
             Layout.minimumHeight: 80
@@ -701,121 +853,106 @@ Frame {
             contentWidth: availableWidth
             ColumnLayout {
                 width: scroller.availableWidth
-                spacing: 8
-                ColumnLayout {
-                    visible: tabs.currentIndex === 0
-                    Layout.fillWidth: true
-                    Repeater {
-                        model: panel.decisions.slice(0, 20)
-                        delegate: ItemDelegate {
-                            required property var modelData
-                            Layout.fillWidth: true
-                            leftPadding: 12; rightPadding: 12
-                            highlighted: panel.selectedTurn === modelData.move - 1
-                            contentItem: ColumnLayout {
-                                Row {
-                                    Layout.fillWidth: true
-                                    spacing: decisionColumns.spacing
-                                    Label { objectName: "decisionMoveCell"; text: modelData.move; width: decisionMoveHeading.width }
-                                    Label { objectName: "decisionColourCell"; text: modelData.player; width: decisionColourHeading.width }
-                                    Label { objectName: "decisionLossCell"; text: modelData.estimated_loss.toFixed(1); width: decisionColumns.valueWidth; horizontalAlignment: Text.AlignRight }
-                                    Label { objectName: "decisionWinCell"; text: qsTr("%1 pp").arg(modelData.win_loss.toFixed(1)); width: decisionColumns.valueWidth; horizontalAlignment: Text.AlignRight }
-                                }
-                                Label {
-                                    visible: panel.selectedTurn === modelData.move - 1
-                                    text: panel.decisionContext(modelData)
-                                    Layout.fillWidth: true; wrapMode: Text.Wrap
-                                }
-                                Button {
-                                    visible: panel.selectedTurn === modelData.move - 1
-                                    text: qsTr("Investigate played move")
-                                    enabled: panel.currentResult !== null && panel.matchesLoaded && !panel.controller.whole_game_busy
-                                    onClicked: { tabs.currentIndex = 1; panel.investigatePlayedMove() }
-                                }
+                Repeater {
+                    model: panel.decisions.slice(0, 20)
+                    delegate: ItemDelegate {
+                        required property var modelData
+                        Layout.fillWidth: true
+                        leftPadding: 12; rightPadding: 12
+                        highlighted: panel.selectedTurn === modelData.move - 1
+                        contentItem: ColumnLayout {
+                            Row {
+                                Layout.fillWidth: true
+                                spacing: decisionColumns.spacing
+                                Label { objectName: "decisionMoveCell"; text: modelData.move; width: decisionMoveHeading.width }
+                                Label { objectName: "decisionColourCell"; text: modelData.player; width: decisionColourHeading.width }
+                                Label { objectName: "decisionLossCell"; text: modelData.estimated_loss.toFixed(1); width: decisionColumns.valueWidth; horizontalAlignment: Text.AlignRight }
+                                Label { objectName: "decisionWinCell"; text: qsTr("%1 pp").arg(modelData.win_loss.toFixed(1)); width: decisionColumns.valueWidth; horizontalAlignment: Text.AlignRight }
                             }
-                            onClicked: panel.selectTurn(modelData.move - 1)
+                            Label {
+                                visible: panel.selectedTurn === modelData.move - 1
+                                text: panel.decisionContext(modelData)
+                                Layout.fillWidth: true; wrapMode: Text.Wrap
+                            }
+                        }
+                        onClicked: {
+                            panel.selectTurn(modelData.move - 1)
+                            panel.showCandidates()
+                            finder.forceActiveFocus()
                         }
                     }
-                    Label { visible: panel.decisions.length === 0; text: qsTr("No saved decisions above this threshold."); wrapMode: Text.Wrap; Layout.fillWidth: true }
+                }
+                Label { visible: panel.decisions.length === 0; text: qsTr("No saved decisions above this threshold."); wrapMode: Text.Wrap; Layout.fillWidth: true }
+            }
+        }
+        ScrollView {
+            id: details
+            objectName: "reviewDetails"
+            visible: !scroller.visible
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            Layout.minimumHeight: 80
+            clip: true
+            contentWidth: availableWidth
+            ColumnLayout {
+                width: details.availableWidth
+                spacing: 4
+                Label {
+                    visible: tabs.currentIndex === 0 && panel.experimenting
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    text: qsTr("Navigating away discards this experiment.")
+                    HoverHandler { id: variationHover }
+                    ToolTip.visible: variationHover.hovered
+                    ToolTip.text: qsTr("Numbers show the suggestion and M1, M2… mark your moves. Undo lets you try another move. The graph shows the recorded game.")
                 }
                 ColumnLayout {
-                    visible: tabs.currentIndex === 1
+                    visible: tabs.currentIndex === 0 && !panel.experimenting
                     Layout.fillWidth: true
-                    Label { text: panel.decisionContext(panel.currentDecision); Layout.fillWidth: true; wrapMode: Text.Wrap }
-                    RowLayout {
+                    ColumnLayout {
                         Layout.fillWidth: true
-                        Label {
-                            Layout.fillWidth: true; wrapMode: Text.Wrap
-                            text: panel.recommendedCandidate ? qsTr("Recommended: %1").arg(panel.vertexName(panel.recommendedCandidate.vertex)) : ""
-                        }
-                        Button {
-                            text: qsTr("Investigate played move")
-                            enabled: panel.recordedMove !== null && panel.currentResult !== null && panel.matchesLoaded && panel.controller !== null && !panel.controller.whole_game_busy
-                            onClicked: panel.investigatePlayedMove()
-                        }
-                    }
-                    Flow {
-                        Layout.fillWidth: true
-                        spacing: 4
-                        Button {
-                            text: panel.choosingOwnMove ? qsTr("Cancel choosing move") : qsTr("Why not this?")
-                            enabled: panel.currentResult !== null && panel.matchesLoaded && (panel.controller !== null) && !panel.controller.whole_game_busy
-                            onClicked: {
-                                panel.endPreview()
-                                panel.choosingOwnMove = !panel.choosingOwnMove
-                                panel.startError = ""
-                            }
-                        }
-                        Button {
-                            text: qsTr("Try pass")
-                            visible: panel.choosingOwnMove
-                            enabled: (panel.controller !== null) && !panel.controller.whole_game_busy
-                            onClicked: panel.investigatePoint(-1, -1)
-                        }
-                    }
-                    Label {
-                        visible: panel.choosingOwnMove
-                        Layout.fillWidth: true
-                        wrapMode: Text.Wrap
-                        text: qsTr("Click an empty intersection to try your move, or choose Try pass. Click Cancel choosing move to leave this mode.")
-                    }
-                    Label {
-                        Layout.fillWidth: true
-                        wrapMode: Text.Wrap
-                        visible: panel.investigatingMove.length > 0 && panel.controller !== null && panel.controller.candidate_analysis_busy
-                        text: qsTr("Investigating your move: %1…").arg(panel.investigatingMove)
-                    }
-                    Label { text: qsTr("Square outline: played in the game; click it to investigate. Lettered circles: engine candidates. Why not this? lets you choose another move."); wrapMode: Text.Wrap; Layout.fillWidth: true }
-                    Repeater {
-                        model: panel.candidates
-                        delegate: ItemDelegate {
-                            required property var modelData
-                            required property int index
+                        spacing: 0
+                        visible: panel.recommendations.length > 0
+                        CandidateColumns {
                             Layout.fillWidth: true
-                            highlighted: panel.selectedCandidate === index
-                            ToolTip.visible: hovered && modelData.focused === true && !modelData.user_move
-                            ToolTip.text: qsTr("Original candidate visits: %1").arg(Visits.count(modelData.ranking_visits))
-                            contentItem: ColumnLayout {
-                                Label { text: panel.candidateLabel(index) + " · " + panel.vertexName(modelData.vertex) + " · " + panel.scoreName(modelData.score_lead) + (modelData.recommended ? qsTr(" · Best move (KataGo recommendation)") : modelData.user_move ? qsTr(" · Your idea") : qsTr(" · Alternative")); Layout.fillWidth: true; wrapMode: Text.Wrap }
-                                Label {
-                                    Layout.fillWidth: true
-                                    wrapMode: Text.Wrap
-                                    opacity: 0.8
-                                    text: qsTr("Black win estimate %1%").arg((modelData.win_rate * 100).toFixed(1))
-                                        + (modelData.focused
-                                            ? qsTr(" · Deeper search after move: %1 root visits").arg(Visits.count(modelData.visits))
-                                            : qsTr(" · %1 candidate visits").arg(Visits.count(modelData.visits)))
-                                }
-                            }
-                            onClicked: panel.chooseCandidate(index)
+                            Layout.leftMargin: 6
+                            Layout.rightMargin: 6
                         }
+                        Repeater {
+                            model: panel.recommendations
+                            delegate: ItemDelegate {
+                                id: candidateRow
+                                required property var modelData
+                                required property int index
+                                Layout.fillWidth: true
+                                horizontalPadding: 6
+                                verticalPadding: 3
+                                highlighted: !!panel.investigationTarget && panel.investigationTarget.sourceIndex === modelData.sourceIndex
+                                contentItem: CandidateColumns {
+                                    candidate: candidateRow.modelData
+                                    selected: candidateRow.highlighted
+                                }
+                                Accessible.name: contentItem.description
+                                onClicked: panel.selectCandidate(index)
+                            }
+                        }
+                    }
+                    Label { text: panel.decisionContext(panel.currentDecision); Layout.fillWidth: true; wrapMode: Text.Wrap }
+                    Label {
+                        Layout.fillWidth: true
+                        wrapMode: Text.Wrap
+                        visible: !!panel.chosenCandidate && !!panel.chosenCandidate.focused
+                        text: panel.chosenCandidate
+                            ? (panel.chosenCandidate.user_move ? qsTr("Your idea · ") : "")
+                                + qsTr("Deeper search after move: %1 root visits").arg(Visits.count(panel.chosenCandidate.visits))
+                            : ""
                     }
                     Label {
                         Layout.fillWidth: true
                         wrapMode: Text.Wrap
                         visible: panel.chosenCandidate !== null && !panel.choosingOwnMove
                         text: panel.chosenCandidate && panel.currentResult
-                            ? qsTr("Exploring %1 %2: %3")
+                            ? qsTr("Candidate estimate for %1 %2: %3")
                                 .arg(panel.currentResult.current_player)
                                 .arg(panel.vertexName(panel.chosenCandidate.vertex))
                                 .arg(panel.candidateEstimate(panel.chosenCandidate))
@@ -828,12 +965,15 @@ Frame {
                     Flow {
                         Layout.fillWidth: true
                         spacing: 4
-                        Button { text: qsTr("Back to game position"); enabled: panel.previewActive; onClicked: panel.returnToGamePosition() }
                         Button {
                             text: qsTr("Save move to study")
-                            enabled: panel.chosenCandidate !== null && panel.matchesLoaded
-                                     && (panel.controller !== null) && !panel.controller.whole_game_busy
+                            enabled: panel.previewActive && !panel.analysisBusy
                             onClicked: panel.saveCandidate(false)
+                        }
+                        Button {
+                            text: qsTr("Save engine line to study")
+                            enabled: panel.previewActive && !panel.analysisBusy
+                            onClicked: panel.saveCandidate(true)
                         }
                     }
                     Flow {
@@ -842,16 +982,21 @@ Frame {
                         Label { text: qsTr("Deeper search budget"); height: deeperVisits.implicitHeight; verticalAlignment: Text.AlignVCenter }
                         SpinBox {
                             id: deeperVisits
-                            from: 10; to: 100000; value: 1000; stepSize: 100
+                            from: 10; to: 100000; stepSize: 100
+                            value: reviewSettings.deeperVisitBudget
+                            onValueModified: reviewSettings.deeperVisitBudget = value
                             editable: true
                             enabled: !panel.controller || !panel.controller.whole_game_busy
                             Accessible.name: qsTr("Visit budget after chosen move")
                         }
                         Button {
-                            text: qsTr("Analyse this candidate more deeply")
+                            readonly property bool sufficient: !!panel.chosenCandidate
+                                && panel.chosenCandidate.visits >= deeperVisits.value
+                            text: sufficient ? qsTr("Saved visits meet this budget")
+                                             : qsTr("Analyse this candidate more deeply")
                             enabled: panel.chosenCandidate !== null && panel.matchesLoaded
                                      && (panel.controller !== null) && !panel.controller.whole_game_busy
-                                     && deeperVisits.value > panel.chosenCandidate.visits
+                                     && !sufficient
                             onClicked: {
                                 panel.deeperRequested = true
                                 panel.startError = ""
@@ -861,29 +1006,6 @@ Frame {
                                     panel.startError = panel.controller.error_message
                             }
                         }
-                        Button {
-                            text: qsTr("Stop")
-                            visible: (panel.controller !== null) && panel.controller.candidate_analysis_busy
-                            onClicked: panel.controller.pauseWholeGame()
-                        }
-                    }
-                    Label {
-                        Layout.fillWidth: true
-                        wrapMode: Text.Wrap
-                        visible: panel.deeperRequested
-                        text: panel.reviewStatus
-                    }
-                    Label {
-                        Layout.fillWidth: true
-                        wrapMode: Text.Wrap
-                        visible: panel.previewActive
-                        text: panel.showEngineLine
-                            ? qsTr("Move %1 of %2%3 · source position unchanged")
-                                .arg(panel.previewStep).arg(panel.continuationLength)
-                                .arg(panel.previewStep > 0 && panel.chosenCandidate
-                                     && panel.chosenCandidate.principal_variation[panel.previewStep - 1] === "Pass"
-                                     ? qsTr(" (pass)") : "")
-                            : qsTr("Trying candidate %1 · source position unchanged").arg(panel.chosenCandidate ? panel.vertexName(panel.chosenCandidate.vertex) : "")
                     }
                     CheckBox {
                         text: qsTr("Explore KataGo’s reply")
@@ -894,47 +1016,6 @@ Frame {
                             panel.previewCandidate(checked ? panel.continuationLength : 1)
                         }
                     }
-                    ColumnLayout {
-                        visible: panel.showEngineLine && panel.chosenCandidate !== null
-                        Layout.fillWidth: true
-                        Label {
-                            Layout.fillWidth: true
-                            wrapMode: Text.Wrap
-                            text: qsTr("Use Next or the slider to explore a possible reply. This line helps test your idea; it does not by itself prove the move is bad.")
-                        }
-                        Slider {
-                            Layout.fillWidth: true
-                            from: 0
-                            to: panel.continuationLength
-                            stepSize: 1
-                            snapMode: Slider.SnapAlways
-                            value: panel.previewStep
-                            enabled: panel.matchesLoaded
-                            Accessible.name: qsTr("Engine continuation move")
-                            onMoved: panel.previewCandidate(Math.round(value))
-                        }
-                        Flow {
-                            Layout.fillWidth: true
-                            spacing: 4
-                            Button {
-                                text: qsTr("Previous")
-                                enabled: panel.previewStep > 0
-                                onClicked: panel.previewCandidate(panel.previewStep - 1)
-                            }
-                            Button {
-                                text: qsTr("Next")
-                                enabled: panel.chosenCandidate !== null && panel.matchesLoaded
-                                         && panel.previewStep < panel.continuationLength
-                                onClicked: panel.previewCandidate(panel.previewStep + 1)
-                            }
-                            Button {
-                                text: qsTr("Save engine line to study")
-                                enabled: panel.chosenCandidate !== null && panel.matchesLoaded
-                                         && (panel.controller !== null) && !panel.controller.whole_game_busy
-                                onClicked: panel.saveCandidate(true)
-                            }
-                        }
-                    }
                     Label {
                         Layout.fillWidth: true
                         wrapMode: Text.Wrap
@@ -943,7 +1024,7 @@ Frame {
                     }
                 }
                 GridLayout {
-                    visible: tabs.currentIndex === 2
+                    visible: tabs.currentIndex === 1
                     columns: 3
                     Layout.fillWidth: true
                     Label { text: qsTr("Estimated loss"); Layout.fillWidth: true }
@@ -965,7 +1046,7 @@ Frame {
                 Label { text: qsTr("These are estimates to investigate, especially at low visits."); wrapMode: Text.Wrap; Layout.fillWidth: true; opacity: 0.8 }
                 Label { visible: panel.currentResult !== null; text: panel.currentResult ? qsTr("Position %1 · %2 root visits").arg(panel.selectedTurn).arg(Visits.count(panel.currentResult.visits)) : ""; wrapMode: Text.Wrap; Layout.fillWidth: true }
                 Label { visible: text.length > 0; text: panel.currentResult ? (panel.currentResult.warnings || []).join("\n") : ""; wrapMode: Text.Wrap; Layout.fillWidth: true }
-                Label { id: navigationNotice; Layout.fillWidth: true; wrapMode: Text.Wrap; text: "" }
+                Label { id: navigationNotice; visible: text.length > 0; Layout.fillWidth: true; wrapMode: Text.Wrap; text: "" }
             }
         }
     }

@@ -386,11 +386,11 @@ mod ffi {
 
         #[qinvokable]
         #[cxx_name = "previewWholeGameCandidate"]
-        fn preview_whole_game_candidate(self: Pin<&mut BermudaApp>, turn: i32, candidate: i32, steps: i32) -> QString;
+        fn preview_whole_game_candidate(self: Pin<&mut BermudaApp>, turn: i32, candidate: i32, steps: i32, manual: &QString) -> QString;
 
         #[qinvokable]
         #[cxx_name = "saveWholeGameCandidate"]
-        fn save_whole_game_candidate(self: Pin<&mut BermudaApp>, turn: i32, candidate: i32, full_line: bool) -> bool;
+        fn save_whole_game_candidate(self: Pin<&mut BermudaApp>, turn: i32, candidate: i32, steps: i32, manual: &QString) -> bool;
 
         #[qinvokable]
         #[cxx_name = "deepenWholeGameCandidate"]
@@ -2862,37 +2862,16 @@ impl ffi::BermudaApp {
         Ok((result, candidate))
     }
 
-    fn preview_whole_game_candidate(mut self: Pin<&mut Self>, turn: i32, candidate: i32, steps: i32) -> QString {
+    fn preview_whole_game_candidate(mut self: Pin<&mut Self>, turn: i32, candidate: i32, steps: i32, manual: &QString) -> QString {
         self.as_mut().set_error_message(QString::default());
         let result = (|| -> Result<QString, String> {
             let (result, candidate) = self.as_ref().get_ref().checked_whole_game_candidate(turn, candidate)?;
             let rust = self.as_ref();
             let document = rust.rust().loaded_document.as_ref().ok_or("No game loaded")?;
             let position = document.positions.get(turn as usize).ok_or("Invalid position")?;
-            let steps = usize::try_from(steps).map_err(|_| "Invalid preview step")?;
-            if steps > candidate.principal_variation.len() { return Err("Invalid preview step".into()); }
-            let mut board = position.board.clone();
-            let mut colour = result.current_player;
-            let mut last = None;
-            let mut numbered: Vec<(u16, usize)> = Vec::new();
-            for (index, vertex) in candidate.principal_variation.iter().take(steps).enumerate() {
-                let point = analysis_vertex_on_board(&board, *vertex)?;
-                let captured = board.play(Move { colour, point }).map_err(|e| format!("Cannot preview continuation: {e}"))?;
-                numbered.retain(|(p, _)| !captured.contains(p));
-                if let Some(p) = point { numbered.push((p, index + 1)); }
-                colour = colour.opponent();
-                last = point;
-            }
-            let size = u16::from(board.size());
-            let stones: serde_json::Value = serde_json::from_str(&board_stones_json(&board).to_string()).map_err(|e| e.to_string())?;
-            let labels: Vec<_> = numbered.iter().map(|(p, number)| serde_json::json!({
-                "x": p % size, "y": core_y_to_qml(size, p / size),
-                "type": "label", "text": number.to_string()
-            })).collect();
-            Ok(QString::from(serde_json::json!({"stones": stones, "markup": labels,
-                "lastX": last.map(|p| (p % size) as i32).unwrap_or(-1),
-                "lastY": last.map(|p| core_y_to_qml(size, p / size) as i32).unwrap_or(-1),
-                "step": steps}).to_string()))
+            let vertices = review_line(&candidate.principal_variation, steps, &manual.to_string())?;
+            let preview = review_preview(position.board.clone(), result.current_player, &vertices, steps as usize)?;
+            Ok(QString::from(preview.to_string()))
         })();
         match result {
             Ok(json) => json,
@@ -2900,7 +2879,7 @@ impl ffi::BermudaApp {
         }
     }
 
-    fn save_whole_game_candidate(mut self: Pin<&mut Self>, turn: i32, candidate: i32, full_line: bool) -> bool {
+    fn save_whole_game_candidate(mut self: Pin<&mut Self>, turn: i32, candidate: i32, steps: i32, manual: &QString) -> bool {
         self.as_mut().set_error_message(QString::default());
         let result = (|| -> Result<(LoadedDocument, i32), String> {
             if self.as_ref().rust().whole_game_busy { return Err("Pause analysis before saving a continuation".into()); }
@@ -2909,9 +2888,8 @@ impl ffi::BermudaApp {
             let history = study_history_entry(&document, turn, None)?;
             let source = study_comment_edit_target(&mut document, turn)?.0;
             let mut collection = document.study.collection.clone().ok_or("Study collection unavailable")?;
-            let vertices = if full_line { candidate.principal_variation.as_slice() }
-                else { std::slice::from_ref(&candidate.vertex) };
-            let end = insert_analysis_continuation(&mut collection, &source, result.current_player, vertices)?;
+            let vertices = review_line(&candidate.principal_variation, steps, &manual.to_string())?;
+            let end = insert_analysis_continuation(&mut collection, &source, result.current_player, &vertices)?;
             let tree = build_study_tree(&collection).map_err(|e| e.to_string())?;
             let node = tree.node_id_for_source(&end).ok_or("Saved continuation disappeared")?;
             document.study.collection = Some(collection);
@@ -5086,6 +5064,40 @@ fn update_study_node_insertion(
     }
 }
 
+// Preview and Study must use exactly the same prefix, even at step zero.
+fn review_line(engine: &[AnalysisVertex], steps: i32, manual: &str) -> Result<Vec<AnalysisVertex>, String> {
+    let prefix = engine.get(..steps as usize).ok_or("Invalid preview step")?;
+    let moves: Vec<AnalysisVertex> = serde_json::from_str(manual).map_err(|e| e.to_string())?;
+    Ok(prefix.iter().copied().chain(moves).collect())
+}
+
+fn review_preview(
+    mut board: Board, mut colour: Colour, vertices: &[AnalysisVertex], steps: usize,
+) -> Result<serde_json::Value, String> {
+    let mut last = None;
+    let mut numbered: Vec<(u16, usize)> = Vec::new();
+    for (index, vertex) in vertices.iter().enumerate() {
+        let point = analysis_vertex_on_board(&board, *vertex)?;
+        let captured = board.play(Move { colour, point }).map_err(|e| format!("Cannot preview continuation: {e}"))?;
+        numbered.retain(|(p, _)| !captured.contains(p));
+        if let Some(p) = point { numbered.push((p, index + 1)); }
+        colour = colour.opponent();
+        last = point;
+    }
+    let size = u16::from(board.size());
+    let stones: serde_json::Value = serde_json::from_str(&board_stones_json(&board).to_string()).map_err(|e| e.to_string())?;
+    let labels: Vec<_> = numbered.iter().map(|(p, number)| serde_json::json!({
+        "x": p % size, "y": core_y_to_qml(size, p / size),
+        "type": "label", "text": if *number > steps {
+            format!("M{}", number - steps)
+        } else { number.to_string() }
+    })).collect();
+    Ok(serde_json::json!({"stones": stones, "markup": labels,
+        "lastX": last.map(|p| (p % size) as i32).unwrap_or(-1),
+        "lastY": last.map(|p| core_y_to_qml(size, p / size) as i32).unwrap_or(-1),
+        "step": steps, "nextPlayer": colour}))
+}
+
 // KataGo coordinates count from the bottom; Bermuda storage and QML count
 // from the top. Use the same checked conversion for preview and Study edits.
 fn analysis_vertex_on_board(board: &Board, vertex: AnalysisVertex) -> Result<Option<u16>, String> {
@@ -6633,6 +6645,45 @@ mod played_game_record_tests {
         assert_eq!(analysis_vertex_on_board(board, AnalysisVertex::Pass).unwrap(), None);
         assert!(analysis_vertex_on_board(board, point(19, 0)).is_err());
         assert!(analysis_vertex_on_board(board, point(0, 19)).is_err());
+    }
+
+    #[test]
+    fn candidate_manual_preview_replays_capture_pass_undo_and_illegal_move() {
+        let collection = parse_collection(b"(;SZ[19]AW[ab])").unwrap();
+        let source = StudySourceLocation { variation_path: vec![], sequence_index: 0 };
+        let board = bermuda::study_position_at_source(&collection, &source).unwrap().board;
+        let point = |x| AnalysisVertex::Point(bermuda::AnalysisPoint { x, y: 18 });
+        let preview = |line: &[AnalysisVertex]| review_preview(board.clone(), Colour::Black, line, 1);
+        let line = [point(0), point(1), AnalysisVertex::Pass, point(2)];
+        let end = preview(&line).unwrap();
+        assert_eq!(end["nextPlayer"], "Black");
+        assert_eq!(end["markup"].as_array().unwrap().len(), 2);
+        assert_eq!(end["markup"][0]["text"], "M1");
+        assert_eq!(end["markup"][1]["text"], "M3");
+        assert_eq!(preview(&line[..3]).unwrap()["lastX"], -1);
+        assert!(preview(&[point(0), point(0)]).is_err());
+        let undo = preview(&line[..1]).unwrap();
+        assert_eq!(undo["markup"][0]["text"], "1");
+        assert_eq!(undo["nextPlayer"], "White");
+    }
+
+    #[test]
+    fn candidate_manual_line_branches_at_displayed_step_and_alternates_after_pass() {
+        let first = AnalysisVertex::Point(bermuda::AnalysisPoint { x: 3, y: 15 });
+        let engine = [first, AnalysisVertex::Point(bermuda::AnalysisPoint { x: 15, y: 3 })];
+        let manual = r#"["Pass",{"Point":{"x":0,"y":18}}]"#;
+        assert_eq!(review_line(&engine, 0, manual).unwrap().len(), 2);
+        assert!(review_line(&engine, 3, manual).is_err());
+        assert!(review_line(&engine, -1, manual).is_err());
+        let line = review_line(&engine, 1, manual).unwrap();
+        let mut collection = parse_collection(b"(;SZ[19])").unwrap();
+        let source = StudySourceLocation { variation_path: vec![], sequence_index: 0 };
+        insert_analysis_continuation(&mut collection, &source, Colour::Black, &line).unwrap();
+        let nodes = &collection.trees[0].sequence;
+        assert_eq!(nodes.len(), 4);
+        assert_eq!(nodes[1].first("B"), Some("dd"));
+        assert_eq!(nodes[2].first("W"), Some(""));
+        assert_eq!(nodes[3].first("B"), Some("aa"));
     }
 
     #[test]

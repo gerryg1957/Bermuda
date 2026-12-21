@@ -165,7 +165,7 @@ the new UI makes both the entry and current position explicit.
 
 The graph has intermediate move-number ticks, shades unanalysed positions and
 states the last analysed move. Score remains explicitly Black-positive, while
-the decision context uses the mover's perspective. Review's Decisions tab has
+the decision context uses the mover's perspective. In Review, **Find significant moves** has
 separate win-chance and point-loss filters and defaults to your colour when known.
 
 Validation: added Rust assertions for White score/win sign, actual move,

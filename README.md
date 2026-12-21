@@ -69,15 +69,18 @@ Pattern search shows human continuations and the games supporting them.
 KataGo provides candidate next moves with engine estimates. These are distinct
 kinds of evidence for you to investigate.
 
-In whole-game review, choose **Candidate moves** at the position of interest.
-Lettered board markers match the candidate list. **Try move** temporarily shows
-one candidate on the board; **Return to position** restores the source position.
-After pausing or finishing analysis, **Save move to study** adds that one move
-with its analysis comment as an undoable study edit.
+Whole-game Review opens with the graph and candidate table. Expand **Find
+significant moves** to browse decisions. Selecting one closes the list and
+shows the candidates just before that move.
+The table matches the A–E board markers. A is reserved for KataGo’s
+preferred move. Use **Investigate highlighted move** to preview A when
+available, or select another row first. **Back** restores
+the recorded position. **Save move to study** saves the first move and
+**Save engine line to study** saves the full suggestion.
 
-Longer engine sequences are hidden by default. **Explore engine continuation
-(optional)** provides step-by-step preview and a separate **Save engine line
-to study** action when that supporting detail is useful.
+**Deeper search budget** starts at 1,000 visits. Review remembers your edits
+separately from other analysis budgets and reuses matching evidence when it
+already meets the budget.
 
 ## Pattern search
 

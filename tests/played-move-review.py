@@ -36,7 +36,14 @@ Item {
         function wholeGameMatchesLoaded() { return matches }
         function reviewPlayerRanks() { return "{}" }
         function analyseReviewMove(turn, x, y, visits) {
-            investigated = {turn: turn, x: x, y: y}; return true
+            investigated = {turn: turn, x: x, y: y}
+            candidate_analysis_busy = true
+            whole_game_busy = true
+            return true
+        }
+        function pauseWholeGame() {
+            candidate_analysis_busy = false
+            whole_game_busy = false
         }
     }
     Bermuda.WholeGameReviewPanel {
@@ -53,7 +60,7 @@ Item {
         const moves = Array(99).fill({colour: "White", vertex: "Pass"})
         moves[98] = {colour: "Black", vertex: vertex}
         const results = Array(99).fill(null)
-        results[98] = {current_player: "Black", score_lead: 10, win_rate: 0.99, visits: 1000,
+        results[98] = {preferred_index: 0, current_player: "Black", score_lead: 10, win_rate: 0.99, visits: 1000,
             candidates: [{vertex: candidate, visits: 100, score_lead: 10, win_rate: 0.99}]}
         fake.whole_game_report = JSON.stringify({moves: moves, results: results, board_size: 19,
             total: positionOnly ? 1 : 100, completed: 1, focus_turn: positionOnly ? 98 : null})
@@ -66,8 +73,9 @@ Item {
         check(panel.vertexName(panel.recordedMove.vertex) === "D16", "Recorded move label")
         panel.investigatePlayedMove()
         check(fake.investigated.turn === 98 && fake.investigated.x === 3 && fake.investigated.y === 3, "Click investigates D16")
-        panel.returnToGamePosition()
-        check(panel.playedMovePoint !== null, "Return restores marker")
+        panel.back()
+        check(panel.playedMovePoint !== null && !panel.pendingWhyVertex.length
+            && !fake.candidate_analysis_busy, "Back clears pending investigation and restores marker")
         load(d16, d16, true)
         check(panel.playedMovePoint !== null && panel.candidatePoints[0].recommended, "Played best move retains both markers")
         load(d16, g11, false)
@@ -100,5 +108,5 @@ assert result and result.startswith("PASS:"), result
 from PySide6.QtCore import QObject
 heading = root.findChild(QObject, "recordedMoveHeading")
 assert heading is not None and heading.property("visible")
-assert heading.property("text") == "Before move 99 · Black played D16"
+assert heading.property("text") == "Move 99 · Black played D16"
 print(result)

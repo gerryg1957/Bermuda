@@ -17,6 +17,16 @@ Undo and Redo apply to Study edits. Study changes are saved to the Study Library
 they do not overwrite the original professional or personal database game.
 Tree editing commands remain under **Study → Edit → Tree**.
 
+## Bring a Review experiment into Study
+
+In [Review](whole-game-analysis.md#play-your-own-continuation-in-review),
+click an empty point or choose **Pass** from any displayed trial step to try
+replies without creating a study. **Undo** removes the last reply.
+**Save variation to Study** adds the displayed part of the suggestion and
+your subsequent moves as one undoable Study edit. Matching moves are reused,
+and existing branches and comments are kept. The imported game or external
+SGF stays unchanged. Use **Back** to discard the line before saving.
+
 ## Remove a game from My Games
 
 A single click still opens a My Games row for Study. Under the **Study** controls,
