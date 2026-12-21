@@ -1,9 +1,26 @@
 # Whole-game analysis
 
-Open a personal game, a selected professional game, or a Study. In Study, choose **KataGo → Whole game…**. Select the visit budget per position, komi and rules,
-then **Start analysis** (or **Resume analysis** for a partial report). The review workspace covers the area left of the board, including the game tree;
-the board and divider keep their sizes. Use **Back** beside **Home** to leave
-a trial and restore the same recorded decision. From ordinary Review, **Back**
+In Study choose **KataGo → Open saved analysis** to read the preferred
+whole-game report. For a particular position, use **Open saved position
+analysis** when available. Opening saved results never starts KataGo.
+
+Choose **KataGo → Analyse whole game** to prepare a search. Check the visit
+budget per position, komi and rules, then choose **Start analysis**, **Resume**
+for a partial report or **Reanalyse game** for a completed report. Matching
+results can be reused. **Study tools** closes the panel.
+
+Navigate with the board controls or click
+the graph. Gaps indicate missing estimates.
+Review replaces the left-hand tools with the graph, investigation controls
+and candidates. The tree and read-only SGF comments remain beside the board.
+
+During an investigation the tree highlights the recorded decision. Selecting
+a node ends the temporary line. A node on the analysed path updates the board,
+graph and candidates together. A different branch opens in Study at that node,
+even when the move number matches. Leaving the selected position in position-only
+Review also returns to Study. Only explicitly saved continuations enter the tree.
+
+Use **Back** beside **Home** to leave a trial and restore the same recorded decision. From ordinary Review, **Back**
 reveals Study, the database, Report Card, Chamber of Horrors or Move Map,
 depending on where you started. Leaving Review keeps whole-game analysis
 running. Use **Pause** to suspend it. Back during a focused investigation
@@ -97,7 +114,7 @@ hides the previous report; starting analysis reuses matching checkpoints. If
 another game is still being analysed, pause it before starting the new game.
 
 Switch the graph between Black-perspective score and Black win probability. Click a saved point to visit
-that position. The default **Review** tab shows candidates immediately.
+that position. The default **Candidates** tab shows candidates immediately.
 Expand **Find significant moves** to browse decisions by colour and rank
 them by win-chance drop (at least 5 percentage points) or point loss (at
 least 1 point). Selecting a decision closes the list and shows candidates
@@ -276,10 +293,8 @@ in release regression checks; acceptance here does not claim exhaustive coverage
 
 ## Current-position parity — 26 October 2026
 
-The ordinary **Analyse** button now opens the shared candidate review panel in
-position-only mode and searches only the displayed position. Whole-game review
-remains a separate action. The earlier current-position circles were display-only;
-that split was an implementation gap, not the intended interaction.
+**Analyse this position** opens the shared candidate panel for the displayed
+position. Whole-game analysis remains a separate action.
 
 Both routes now provide lettered board candidates, per-candidate Black score and
 win estimates, single-move previews, numbered continuation stepping, deeper
@@ -406,10 +421,9 @@ and interactive acceptance must be checked on the maintainer's Qt toolchain.
 
 ## Review entry and status clarity (14 November 2026)
 
-Study's KataGo panel now presents **Review whole game…** and **Analyse this
-position** together. The former opens the existing graph/review workflow; the
-latter starts focused analysis of the displayed board. The adjacent visit field
-is labelled **Visit budget**; whole-game settings remain in game review.
+Study’s **KataGo** control opens **Whole-game analysis** or **Position
+analysis**. The latter starts with the displayed board and the visit budget
+from **Analysis settings**. Confirm with **Analyse position** to run it.
 
 Completion text and progress must belong to the displayed review mode. Moving
 to another position without a focused result shows readiness rather than stale

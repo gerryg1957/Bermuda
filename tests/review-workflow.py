@@ -120,8 +120,8 @@ Item {
             if (item.modelData && item.modelData.move === 12 && item.clicked) decision = item
             for (const child of item.children) itemsToVisit.push(child)
         }
-        check(tabs.count === 2 && tabs.currentIndex === 0 && tabs.itemAt(0).text === "Review"
-            && tabs.itemAt(1).text === "Summary" && !finder.checked, "Default Review")
+        check(tabs.count === 2 && tabs.currentIndex === 0 && tabs.itemAt(0).text === "Candidates"
+            && tabs.itemAt(1).text === "Summary" && !finder.checked, "Default Candidates")
         finder.checked = true
         check(decision.visible, "Significant moves expanded")
         decision.clicked()

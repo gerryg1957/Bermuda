@@ -16,14 +16,14 @@ No database, SGF, study or analysis-result migration is required.
   remaining columns; existing catalogue filters and sorting remain available.
 - Professional games, personal games, SGFs and saved studies share the same
   workspace. Professional games are not marked as personal games.
-- Pattern search and Search options sit below the compact SGF comments panel,
+- Pattern search and Search options sit in the left column,
   above the stone-placement and search controls.
 - Matching games fill the space below the continuation summary. Selecting a
   continuation filters this same table. Searching and opening a match keep the
   board and investigation area together, without a separate results screen.
-- The top toolbar provides Home, return navigation, Game / notes, KataGo and
-  Influence. Flip and rotation buttons are centred below the board, with Return
-  to joseki to their left and the move slider beneath them.
+- Home and contextual Back sit beside the Study heading and game
+  details. Flip and rotation stay centred below the board. Return to joseki
+  appears on their left only when available. The move slider sits below.
 - Search options retains area selection, professional/personal searches,
   new search and the handicap setting.
 - Return to source restores the query position. Return to joseki restores its
@@ -50,7 +50,7 @@ with no option to select the old UI.
 
 ## Study controls repair — 8 November 2026
 
-Study tools now share a wrapping toolbar below comments. Game / notes opens
+Study tools now share a wrapping toolbar beside the tree and comments. Game / notes opens
 annotation tools. **Play variation** lets you follow an existing continuation
 or branch. **Done** stops move entry. **Back** beside **Home** returns to
 the starting node and keeps your work. See [Study](study-and-my-games.md)
@@ -59,7 +59,7 @@ Influence remain together here. Switching tools clears active move/annotation
 entry so a hidden control cannot consume board clicks. Joseki keeps local
 Pattern search, KataGo and Influence controls.
 
-Save study explicitly retains an opened game even before the first edit. It uses
+Save study beside Undo and Redo explicitly retains an opened game even before the first edit. It uses
 the existing Study Library persistence, including all SGF variations/comments,
 and subsequent saves update the same file. It leaves external SGFs unchanged.
 Successful saves refresh Saved studies and show confirmation; failures are shown

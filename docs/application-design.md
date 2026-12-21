@@ -43,10 +43,17 @@ Construct and run Bermuda position/pattern searches and inspect their results.
 ### Game
 
 Replay and explore an individual game, including variations and metadata.
+[Study](study-and-my-games.md#study-workspace) keeps the board, tree and
+comments in place while the player changes tools.
+The tree shows the recorded game and saved variations. A temporary Review
+investigation keeps the original decision selected until the player returns
+or explicitly saves a variation.
 
 ### Review
 
-Study a personal game with KataGo analysis and connections to recurring personal patterns and professional examples.
+Review is an activity within Study. The left column shows analysis while
+the heading and game identity remain visible. Review shortcuts open saved
+evidence in context. Only an explicit search request starts KataGo.
 
 These are conceptual activities, not necessarily four permanent tabs.
 

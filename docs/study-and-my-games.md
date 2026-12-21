@@ -1,5 +1,34 @@
 # Study and My Games
 
+<a id="study-and-review-workspace"></a>
+## Study workspace
+
+Professional Games, My Games and Saved Studies open in Study. Saved Studies
+holds work you’ve kept. The heading beside **Home** and **Back** stays on
+Study while you review a game. Review shortcuts in the Library, reports,
+Move Map and Chamber of Horrors open the analysis panel directly.
+
+Choose **KataGo** in the left column. **Open saved analysis** opens the
+preferred whole-game report. **Open saved position analysis** opens a saved
+estimate for this turn. Each appears when matching results are available.
+Neither needs a running engine.
+
+**Analyse this position** and **Analyse whole game** let you check visits,
+komi and rules before explicitly starting or resuming a search. **Analysis
+settings** shows the position defaults. **Set up KataGo** opens engine setup.
+Use **Back** to discard a temporary investigation and restore the recorded
+position. **Study tools** leaves analysis at that position and keeps the
+return route to your source.
+
+Study tools occupy the left column. **Game / notes** includes personal-game
+identification. The centre shows the game tree above the selected node’s SGF
+comment. Use **Add comment** or **Edit comment** in Study. Review displays
+the same text read-only. The board and move controls stay on the right.
+
+Drag either column divider or the divider above the comment. Bermuda remembers
+the proportions and limits them when space is tight. Scroll the tools pane
+to reach controls at larger font sizes.
+
 ## Try a variation
 
 1. Open a game and go to the position **before** the move you want to change.
@@ -21,7 +50,8 @@ when available, otherwise Home. Opening another document, undoing the creation
 of the starting node or restructuring the tree clears the return point.
 This includes deleting a branch, promoting a line or inserting an empty node.
 
-Undo and Redo apply to Study edits. Study changes are saved to the Study Library;
+**Save study** sits beside **Undo** and **Redo**. Use it to keep a game
+before making any edits. Undo and Redo apply to Study edits. Study changes are saved to the Study Library;
 they do not overwrite the original professional or personal database game.
 Tree editing commands remain under **Game / notes → Edit → Tree**.
 

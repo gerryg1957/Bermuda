@@ -23,6 +23,7 @@ Item {
     QtObject {
         id: fake
         property int move_number: 98
+        property int sgf_tree_current_node: 108
         property int move_count: 229
         property string stones_json: "[]"
         property string sgf_tree_json: "{}"
@@ -63,7 +64,7 @@ Item {
         results[98] = {preferred_index: 0, current_player: "Black", score_lead: 10, win_rate: 0.99, visits: 1000,
             candidates: [{vertex: candidate, visits: 100, score_lead: 10, win_rate: 0.99}]}
         fake.whole_game_report = JSON.stringify({moves: moves, results: results, board_size: 19,
-            total: positionOnly ? 1 : 100, completed: 1, focus_turn: positionOnly ? 98 : null})
+            visits: 1000, komi: 6.5, rules: "japanese", total: positionOnly ? 1 : 100, completed: 1, focus_turn: positionOnly ? 98 : null})
     }
     function runTests(): string {
         const d16 = {Point: {x: 3, y: 15}}, g11 = {Point: {x: 6, y: 10}}
@@ -95,6 +96,16 @@ Item {
         check(panel.recordedMove === null && panel.playedMovePoint === null, "No next move at game end")
         fake.move_number = 98
         load(d16, g11, true)
+        panel.beginReview()
+        const report = JSON.parse(fake.whole_game_report)
+        report.focus_turn = 97
+        fake.whole_game_report = JSON.stringify(report)
+        check(!panel.hasReport && !panel.currentResult && !panel.candidatePoints.length, "Wrong focus hidden")
+        load(d16, g11, true)
+        fake.sgf_tree_current_node = 109
+        check(!panel.hasReport && !panel.playedMovePoint, "Same-turn sibling hidden")
+        fake.sgf_tree_current_node = 108
+        check(panel.hasReport && panel.playedMovePoint, "Return to exact position")
         return "PASS: single-position, whole-game, overlapping candidate, investigate/return, previews, stale report, pass and end"
     }
 }

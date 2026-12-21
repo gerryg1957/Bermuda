@@ -42,6 +42,71 @@ rescoring has been approved. The existing packaging hold remains in force.
 
 ## Latest workflow update
 
+21 December 2026 — [Single Study workspace](study-and-my-games.md#study-workspace)
+(Parts 7–9, implemented for review). Interactive testing favoured keeping
+review within Study. This supersedes the tab design below. Keep the three
+columns, adjustable dividers, tree, comments and board. Review shortcuts
+open analysis in the left column with contextual Back. **Study tools**
+restores ordinary tools. Saved Studies remains the collection of retained work.
+
+KataGo separates opening saved evidence from preparing a position or
+whole-game search. Discovery runs in the background and ignores late replies
+after navigation. Starting a search requires an explicit action. Candidates
+and Summary share the existing review panel. Preserve the original assessment.
+**Save up to here** and save-control consolidation remain deferred.
+
+Disposable checks passed for entry, Back, saved scopes, branch compatibility,
+temporary play, explicit saving and independent deeper visits. Qt offscreen
+checks covered 1500 × 850, 900 × 600 and 1024 × 700 with enlarged type.
+PySide6 was unavailable, so both embedded QML suites ran directly with Qt 6.
+17 desktop tests, 51 core Study tests, two integration tests and saved-report
+discovery passed. qmllint6, diff checking and the release desktop build passed
+with existing QML import and unused Rust import warnings. Interactive
+acceptance of the revised controls remains open.
+
+21 December 2026 — [Study and Review tabs](study-and-my-games.md#study-and-review-workspace)
+(Parts 7–9, implemented for review). Review asks what happened. Study asks
+what might have happened. Both can ask KataGo for help. Selecting Review
+opens available whole-game analysis without starting a search. Study keeps
+its identity during position analysis. The shared tree, SGF comments and
+contextual Back remain in place.
+
+The graph and board handle replay navigation. Review wraps controls and
+fits candidate visits within the column. Missing estimates break the graph
+line. Save study sits beside Undo and Redo. Return to joseki appears only
+when available. Preserve the original assessment. **Save up to here** and
+save-control consolidation remain deferred.
+
+Disposable checks covered tab switching, tree scroll, Back, saved analysis,
+partial reports, narrow candidate rows with enlarged type, Study controls
+and Review budgets. The embedded QML tests ran directly with Qt 6 because
+PySide6 was unavailable. 17 focused desktop tests, 51 core Study tests and
+two integration tests passed. qmllint6 and the release desktop build passed
+with existing application import and unused Rust import warnings. Interactive
+acceptance remains open.
+
+21 December 2026 — [Study and Review workspace](study-and-my-games.md#study-and-review-workspace)
+(Parts 7–9, implemented for review). The top bar identifies the workspace
+and game. Study tools or Review occupy the left column. The same tree and
+SGF comments stay beside the board. Dividers remember proportions. Personal
+identification and import feedback live in **Game / notes**.
+
+Tree navigation ends temporary investigations. Review follows the analysed
+path through shared ancestors. Selecting another branch opens Study at the
+chosen node, including siblings with identical moves. Position-only estimates
+require the selected turn and node. Contextual Back and the Study variation
+return point remain separate. Preserve the original assessment. **Save up to
+here** and save-control consolidation remain deferred.
+
+Disposable checks covered the real Qt workspace at 1500 × 850, 900 × 600
+and 1024 × 700 with enlarged type (`bash tests/workspace-layout.sh`), along
+with the entry and Back script, Study toolbar, Review budget and both embedded
+Review QML fixtures. PySide6 was unavailable for the full Python harnesses.
+54 desktop tests passed with one ignored, alongside 51 core Study unit tests
+and two matching integration tests. qmllint6, diff check and release desktop
+build passed with existing application import and unused Rust import warnings.
+Interactive acceptance remains open, including splitter drags and relaunch.
+
 21 December 2026 — [Study workflow, first pass](study-and-my-games.md#try-a-variation)
 (Parts 7–9, implemented for review). Preserve the game that was played.
 Explore the game that might have been played. **Play variation** changes to

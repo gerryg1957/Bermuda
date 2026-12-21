@@ -67,6 +67,13 @@ Item {
         const budget = findControl(i => i instanceof SpinBox && i.stepSize === 100)
         if (Qt.application.arguments.indexOf("restore") >= 0) {
             check(budget.value === 1500, "restore explicit preference")
+            run.results.push(null, Object.assign({}, result, {turn_number: 2}))
+            run.completed = 2
+            run.total = 4
+            fake.whole_game_report = JSON.stringify(run)
+            panel.selectTurn(1)
+            check(!panel.currentResult && !panel.recommendations.length, "missing estimate")
+            panel.selectTurn(2)
             return
         }
         check(budget.value === 1000, "independent default")
@@ -99,9 +106,36 @@ Item {
         check(findControl(i => i instanceof SpinBox && i !== budget).value === 6000, "whole game unchanged")
     }
     Component.onCompleted: Qt.callLater(function() {
-        try { testBudget(); Qt.quit() }
+        try {
+            testBudget()
+            panel.returnToGamePosition()
+            width = 346
+            panel.font.pixelSize = 21
+            layoutCheck.start()
+        }
         catch (e) { console.error(e, e.stack); Qt.exit(1) }
     })
+    Timer {
+        id: layoutCheck
+        interval: 150
+        onTriggered: {
+            try {
+                const details = findControl(i => i.objectName === "reviewDetails")
+                const row = findControl(i => i.contentItem && i.contentItem.candidate)
+                const heading = findControl(i => i.text === "Visits")
+                const visits = row.contentItem.children[4]
+                check(visits.text === String(row.modelData.visits), "candidate visits")
+                for (const cell of [heading, visits]) {
+                    const right = cell.mapToItem(details, cell.width, 0).x
+                    check(right <= details.availableWidth && !cell.truncated, "Visits overflow")
+                }
+                const progress = findControl(i => i.objectName === "analysisProgress")
+                check(progress.visible && progress.value === panel.report.completed && progress.to === panel.report.total && progress.value < progress.to, "partial report")
+                Qt.quit()
+            }
+            catch (e) { console.error(e, e.stack); Qt.exit(1) }
+        }
+    }
 }
 QML
 qml6 "$fixture/Budget.qml"

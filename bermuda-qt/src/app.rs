@@ -313,6 +313,10 @@ mod ffi {
         fn add_study_branch_pass(self: Pin<&mut BermudaApp>) -> bool;
 
         #[qinvokable]
+        #[cxx_name = "showReviewNode"]
+        fn show_review_node(self: Pin<&mut BermudaApp>, node_id: i32) -> bool;
+
+        #[qinvokable]
         #[cxx_name = "showStudyStructureNode"]
         fn show_study_structure_node(self: Pin<&mut BermudaApp>, node_id: i32) -> bool;
 
@@ -376,6 +380,14 @@ mod ffi {
         #[qinvokable]
         #[cxx_name = "setStandardAnalysis"]
         fn set_standard_analysis(self: Pin<&mut BermudaApp>, visits: i32, rules: &QString, komi: f64, reference: &QString, strict: bool);
+
+        #[qinvokable]
+        #[cxx_name = "checkSavedAnalysis"]
+        fn check_saved_analysis(self: &BermudaApp, request: i32);
+
+        #[qsignal]
+        #[cxx_name = "savedAnalysisAvailable"]
+        fn saved_analysis_available(self: Pin<&mut BermudaApp>, request: i32, game: bool, position: bool);
 
         #[qinvokable]
         #[cxx_name = "openLatestSavedAnalysis"]
@@ -2345,9 +2357,7 @@ impl ffi::BermudaApp {
             let structure = bermuda::build_study_structure_tree(collection).ok()?;
             let id = usize::try_from(self.rust().sgf_tree_current_node).ok()?;
             let source = &structure.nodes.get(id)?.source;
-            let mut tree = collection.trees.first()?;
-            for &index in &source.variation_path { tree = tree.variations.get(index)?; }
-            Some(tree.sequence.get(source.sequence_index)?.values("C").join("\n"))
+            study_comment_at_source(collection, source)
         })();
         result.map(QString::from).unwrap_or_else(|| self.rust().source_comment.clone())
     }
@@ -2648,6 +2658,18 @@ impl ffi::BermudaApp {
                 false
             }
         }
+    }
+
+    // A shared ancestor must keep the analysed continuation, even when
+    // Study would normally follow the first child from that point.
+    fn show_review_node(mut self: Pin<&mut Self>, node_id: i32) -> bool {
+        let Some((turn, comment)) = self.rust().loaded_document.as_ref()
+            .and_then(|doc| review_node(doc, usize::try_from(node_id).ok()?))
+        else { return false; };
+        if !self.as_mut().show_cached_position(turn) { return false; }
+        self.as_mut().set_sgf_tree_current_node(node_id);
+        self.as_mut().set_source_comment(QString::from(comment));
+        true
     }
 
     fn show_study_structure_node(mut self: Pin<&mut Self>, node_id: i32) -> bool {
@@ -3106,6 +3128,27 @@ impl ffi::BermudaApp {
             }
             Err(error) => { self.as_mut().set_error_message(QString::from(format!("{error:#}"))); false }
         }
+    }
+
+    // Discovery must not replace the displayed report or start an engine.
+    fn check_saved_analysis(&self, request: i32) {
+        let Some(doc) = self.rust().loaded_document.as_ref() else { return };
+        let Ok(position) = analysis_position_from_states(&doc.positions, doc.positions.len().saturating_sub(1))
+            else { return };
+        let turn = self.rust().move_number.max(0) as u32;
+        let komi = doc.komi;
+        let qt_thread = self.qt_thread();
+        std::thread::spawn(move || {
+            let Ok(dir) = katago_working_directory() else { return };
+            let path = dir.join("game-analysis.sqlite3");
+            if !path.is_file() { return }
+            let Ok(store) = bermuda::game_analysis::AnalysisStore::open(&path) else { return };
+            let game = store.select(std::slice::from_ref(&position), &[komi])
+                .is_ok_and(|rows| rows.iter().any(Option::is_some));
+            let focused = store.latest_for_position(&position, Some(turn))
+                .is_ok_and(|run| run.is_some());
+            let _ = qt_thread.queue(move |app| app.saved_analysis_available(request, game, focused));
+        });
     }
 
     fn open_latest_saved_analysis(mut self: Pin<&mut Self>, position_only: bool) -> bool {
@@ -3979,6 +4022,41 @@ fn replay_node_for_structure(
     None
 }
 
+fn study_comment_at_source(collection: &Collection, source: &StudySourceLocation) -> Option<String> {
+    let mut tree = collection.trees.first()?;
+    for &index in &source.variation_path {
+        tree = tree.variations.get(index)?;
+    }
+    Some(tree.sequence.get(source.sequence_index)?.values("C").join("\n"))
+}
+
+// Move numbers and even stone placements can coincide on sibling branches.
+// Check literal SGF ancestry and the position at non-move nodes as well.
+fn review_node(document: &LoadedDocument, id: usize) -> Option<(i32, String)> {
+    let collection = document.study.collection.as_ref()?;
+    let structure = bermuda::build_study_structure_tree(collection).ok()?;
+    let replay = document.study_tree.as_ref()?;
+    let tip = replay.nodes.get(*replay.active_path.last()?)?;
+    let mut cursor = structure.node_id_for_source(&tip.source)?;
+    while let Some(&child) = structure.nodes[cursor].children.first() {
+        cursor = child;
+    }
+    while cursor != id {
+        cursor = structure.nodes[cursor].parent?;
+    }
+    let node = &structure.nodes[id];
+    let state = bermuda::study_position_at_source(collection, &node.source).ok()?;
+    let recorded = document.positions.get(node.move_number)?;
+    if state.board != recorded.board
+        || state.occurrence.side_to_move != recorded.occurrence.side_to_move
+        || state.occurrence.ko_point != recorded.occurrence.ko_point
+    {
+        return None;
+    }
+    let comment = study_comment_at_source(collection, &node.source)?;
+    Some((i32::try_from(node.move_number).ok()?, comment))
+}
+
 fn activate_study_structure_node(
     document: &mut LoadedDocument,
     structure_node_id: usize,
@@ -4010,9 +4088,8 @@ fn activate_study_structure_node(
             .map_err(|_| "selected SGF move is too large for the Qt interface".to_owned())?;
 
         let position = bermuda::study_position_at_source(collection, &selected.source)?;
-        let mut source_tree = &collection.trees[0];
-        for &index in &selected.source.variation_path { source_tree = &source_tree.variations[index]; }
-        let comment = source_tree.sequence[selected.source.sequence_index].values("C").join("\n");
+        let comment = study_comment_at_source(collection, &selected.source)
+            .ok_or("selected SGF node no longer exists")?;
         (replay_node_id, display_move, position, comment)
     };
 
@@ -6603,6 +6680,22 @@ mod played_game_record_tests {
         }, 0);
         assert_eq!(fs::read_to_string(&source).unwrap(), original);
         assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn study_review_checks_exact_branch_and_preserves_analysed_continuation() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("siblings.sgf");
+        let sgf = "(;SZ[19];B[dd];C[Shared](;W[pp]C[first])(;W[pp]C[second]))";
+        fs::write(&source, sgf).unwrap();
+        let mut doc = load_sgf_document(source.to_str().unwrap()).unwrap();
+        assert_eq!(review_node(&doc, 3), Some((2, "first".into())));
+        assert_eq!(review_node(&doc, 4), None);
+        activate_study_structure_node(&mut doc, 4).unwrap();
+        assert_eq!(review_node(&doc, 2), Some((1, "Shared".into())));
+        assert_eq!(review_node(&doc, 3), None);
+        assert_eq!(review_node(&doc, 4), Some((2, "second".into())));
+        assert_eq!(fs::read_to_string(source).unwrap(), sgf);
     }
 
     fn variation_fixture(temp: &tempfile::TempDir) -> LoadedDocument {

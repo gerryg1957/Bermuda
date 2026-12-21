@@ -1390,6 +1390,38 @@ ApplicationWindow {
     }
 
     property bool wholeGameReviewActive: false
+    readonly property bool gameWorkspace: wholeGameReviewActive ||
+        (studyWorkspaceActive && !browserExpanded && studyPaneMode === "document"
+         && !playingGame && !boardPane.editingPosition && boardPane.selectedGame !== null)
+
+    function reviewToStudy() {
+        root.trialTool("notes")
+        if (root.reviewFromMoveMap || root.reviewFromHorrors || root.reviewFromPersonalReport) {
+            root.studyReturnGame = boardPane.selectedGame
+            root.studyReturnOrigin = root.reviewFromMoveMap ? "map"
+                : root.reviewFromHorrors ? "horrors" : "report"
+            if (root.reviewFromPersonalReport) root.lastReportMove = gameController.move_number
+        }
+    }
+
+    function selectTreeNode(nodeId) {
+        boardPane.clearContinuationMap()
+        if (root.wholeGameReviewActive) {
+            wholeGameReview.returnToGamePosition()
+            if (nodeId === gameController.sgf_tree_current_node) return
+            if (!wholeGameReview.positionOnly && gameController.showReviewNode(nodeId)) {
+                wholeGameReview.selectedTurn = gameController.move_number
+                boardPane.applyLoadedPosition()
+                return
+            }
+            root.reviewToStudy()
+        }
+        if (gameController.showStudyStructureNode(nodeId))
+            boardPane.applyLoadedPosition()
+        else
+            console.warn(gameController.error_message)
+    }
+
     readonly property Item wholeGameReviewTarget: root.browserExpanded ? gameList : studyPane
     onBrowserExpandedChanged: { wholeGameReviewActive = false; personalReportActive = false }
     onGameControllerChanged: { wholeGameReviewActive = false; personalReportActive = false }
@@ -1409,7 +1441,7 @@ ApplicationWindow {
         root.wholeGameReviewActive = true
     }
 
-    function openPositionReview() {
+    function openPositionReview(openSaved) {
         root.reviewFromMoveMap = false
         root.reviewFromHorrors = false
         root.reviewFromPersonalReport = false
@@ -1418,77 +1450,80 @@ ApplicationWindow {
         wholeGameReview.komi = katagoKomiField.text
         wholeGameReview.beginReview()
         root.wholeGameReviewActive = true
-        wholeGameReview.analysePosition(uiSettings.katagoVisitBudget, katagoKomiField.text)
+        if (openSaved) wholeGameReview.openSavedAnalysis(false)
+        else wholeGameReview.preparePosition(uiSettings.katagoVisitBudget, katagoKomiField.text)
     }
 
-    WholeGameReviewPanel {
-        id: wholeGameReview
-        onAnalysisStarted: {
-            gameList.analysingGameId = !positionOnly && boardPane.selectedGame && boardPane.selectedGame.fromMyGames
-                ? boardPane.selectedGame.gameId : -1
-        }
+    ScrollView {
+        id: reviewViewport
         visible: root.wholeGameReviewActive && root.wholeGameReviewTarget.visible
+        enabled: visible
         x: mainSplitView.x + root.wholeGameReviewTarget.x
         y: mainSplitView.y + root.wholeGameReviewTarget.y
-        // Cover the tree/unused area as well, without changing board geometry.
-        // Use live item coordinates: root is an ApplicationWindow, which
-        // cannot be passed as the item argument to mapToItem().
-        width: Math.max(root.wholeGameReviewTarget.width,
-            mainSplitView.x + boardPane.x + boardPane.contentItem.x
-            + boardFrame.parent.x + boardFrame.x + boardFrame.contentItem.x
-            + goBoard.x - x)
-        gameIdentity: boardPane.selectedGame
-        gameTitle: boardPane.selectedGame
-            ? (boardPane.selectedGame.reportTitle || [boardPane.selectedGame.black, boardPane.selectedGame.white].filter(function(name) { return name && name.length }).join(" — "))
-                + (boardPane.selectedGame.reportDate ? " · " + boardPane.selectedGame.reportDate : "")
-            : ""
+        width: root.wholeGameReviewTarget.width
         height: root.wholeGameReviewTarget.height
         z: 1000
-        property string backDestination: root.reviewFromMoveMap ? qsTr("Return to Move map") : root.reviewFromHorrors ? qsTr("Return to Chamber of Horrors") : root.reviewFromPersonalReport ? qsTr("Return to report card") : root.browserExpanded ? qsTr("Return to database") : qsTr("Return to Study")
-        onPreviewPosition: function(position) {
-            goBoard.previewMarkup = position === null ? null : (position.markup || [])
-            if (position === null) { boardPane.applyLoadedPosition(); return }
-            goBoard.stones = position.stones
-            goBoard.lastMoveX = position.lastX
-            goBoard.lastMoveY = position.lastY
-            goBoard.lastMoveNumber = 0
+        clip: true
+        contentWidth: wholeGameReview.width
+        contentHeight: wholeGameReview.height
+        onVisibleChanged: if (visible) { contentItem.contentX = 0; contentItem.contentY = 0 }
+
+        WholeGameReviewPanel {
+            id: wholeGameReview
+            visible: reviewViewport.visible
+            width: reviewViewport.availableWidth - reviewViewport.ScrollBar.vertical.implicitWidth
+            height: Math.max(reviewViewport.height, implicitHeight)
+            onAnalysisStarted: {
+                gameList.analysingGameId = !positionOnly && boardPane.selectedGame && boardPane.selectedGame.fromMyGames
+                    ? boardPane.selectedGame.gameId : -1
+            }
+            gameIdentity: boardPane.selectedGame
+            gameTitle: boardPane.selectedGame
+                ? (boardPane.selectedGame.reportTitle || [boardPane.selectedGame.black, boardPane.selectedGame.white].filter(function(name) { return name && name.length }).join(" — "))
+                    + (boardPane.selectedGame.reportDate ? " · " + boardPane.selectedGame.reportDate : "")
+                : ""
+            property string backDestination: root.reviewFromMoveMap ? qsTr("Return to Move map") : root.reviewFromHorrors ? qsTr("Return to Chamber of Horrors") : root.reviewFromPersonalReport ? qsTr("Return to report card") : root.browserExpanded ? qsTr("Return to database") : qsTr("Return to Study")
+            onPreviewPosition: function(position) {
+                goBoard.previewMarkup = position === null ? null : (position.markup || [])
+                if (position === null) { boardPane.applyLoadedPosition(); return }
+                goBoard.stones = position.stones
+                goBoard.lastMoveX = position.lastX
+                goBoard.lastMoveY = position.lastY
+                goBoard.lastMoveNumber = 0
+            }
+            onSavedContinuation: {
+                boardPane.applyLoadedPosition()
+                root.reviewToStudy()
+            }
+            onLeaveReview: {
+                if (root.reviewFromPersonalReport) root.lastReportMove = gameController.move_number
+                root.wholeGameReviewActive = false
+                if (root.reviewFromMoveMap) { root.reviewFromMoveMap = false; root.personalReportActive = true; moveMapDialog.returnToCollection() }
+                else if (root.reviewFromHorrors) { root.reviewFromHorrors = false; root.personalReportActive = true; horrorsDialog.returnToCollection() }
+                else if (root.reviewFromPersonalReport) root.personalReportActive = true
+            }
+            executable: KataGoEngine.program(katagoSettings.engine, katagoSettings.executable,
+                                             katagoSettings.remote_executable)
+            network: katagoSettings.model
+            configuration: katagoSettings.config
+            engine: katagoSettings.engine
+            remoteName: katagoSettings.remote_name
+            visitBudget: uiSettings.standardVisits || uiSettings.katagoVisitBudget
+            standardRules: uiSettings.standardRules
+            onUseReference: function(reference, visits, rules) {
+                uiSettings.standardReference = reference
+                uiSettings.standardVisits = visits
+                uiSettings.standardRules = rules
+                root.applyStandardAnalysis()
+            }
+            onNavigate: function(moveNumber) {
+                if (controller === gameController && controller.wholeGameMatchesLoaded())
+                    boardPane.showMove(moveNumber)
+                else
+                    navigationUnavailable()
+            }
         }
-        onSavedContinuation: {
-            root.wholeGameReviewActive = false
-            boardPane.applyLoadedPosition()
-            root.trialTool("notes")
-            root.studyReturnGame = boardPane.selectedGame
-            root.studyReturnOrigin = root.reviewFromMoveMap ? "map"
-                : root.reviewFromHorrors ? "horrors" : root.reviewFromPersonalReport ? "report" : ""
-        }
-        onLeaveReview: {
-            if (root.reviewFromPersonalReport) root.lastReportMove = gameController.move_number
-            root.wholeGameReviewActive = false
-            if (root.reviewFromMoveMap) { root.reviewFromMoveMap = false; root.personalReportActive = true; moveMapDialog.returnToCollection() }
-            else if (root.reviewFromHorrors) { root.reviewFromHorrors = false; root.personalReportActive = true; horrorsDialog.returnToCollection() }
-            else if (root.reviewFromPersonalReport) root.personalReportActive = true
-        }
-        executable: KataGoEngine.program(katagoSettings.engine, katagoSettings.executable,
-                                         katagoSettings.remote_executable)
-        network: katagoSettings.model
-        configuration: katagoSettings.config
-        engine: katagoSettings.engine
-        remoteName: katagoSettings.remote_name
-        visitBudget: uiSettings.standardVisits || uiSettings.katagoVisitBudget
-        standardRules: uiSettings.standardRules
-        onUseReference: function(reference, visits, rules) {
-            uiSettings.standardReference = reference
-            uiSettings.standardVisits = visits
-            uiSettings.standardRules = rules
-            root.applyStandardAnalysis()
-        }
-        onNavigate: function(moveNumber) {
-            if (controller === gameController && controller.wholeGameMatchesLoaded())
-                boardPane.showMove(moveNumber)
-            else
-                navigationUnavailable()
-        }
-    }
+    } // reviewViewport
 
     function refreshDatabaseContinuation() {
         databaseOperation.refreshContinuation(root.projectPath)
@@ -3564,7 +3599,8 @@ menuBar: MenuBar {
 
     function restoreStudySplitState() {
         Qt.callLater(function() {
-            if (root.navigationTrial ? uiSettings.trialStudySplitState : uiSettings.studySplitViewStateV1) {
+            if (root.gameWorkspace) mainSplitView.fitTools()
+            else if (root.navigationTrial ? uiSettings.trialStudySplitState : uiSettings.studySplitViewStateV1) {
                 mainSplitView.restoreState(root.navigationTrial ? uiSettings.trialStudySplitState : uiSettings.studySplitViewStateV1)
             }
         })
@@ -4183,7 +4219,9 @@ menuBar: MenuBar {
         property string knownDatabasePathsJson: "[]"
         property var trialBrowserSplitState
         property var trialStudySplitState
-        property real studyCommentHeight: 240
+        property real studyToolsFraction: 0.34
+        property real studyTreeFraction: 0.32
+        property real studyCommentFraction: 0.34
         property int katagoVisitBudget: 200
         property int standardVisits: 0
         property string standardRules: "japanese"
@@ -4331,18 +4369,55 @@ menuBar: MenuBar {
             enabled: !root.patternSearchBusy && !gameController.whole_game_busy
             onClicked: root.trialReturnToSource()
         }
-        Button {
-            visible: root.navigationTrial && root.canAddOpenedGame && !!root.openedIdentity.side && !root.openedIdentity.existing
-            text: qsTr("Add to My games")
-            onClicked: root.addCurrentOpenedGameToMyGames()
+        Label {
+            id: studyHeading
+            visible: root.gameWorkspace
+            Layout.leftMargin: 12
+            text: qsTr("Study")
+            font.bold: true
         }
         Label {
-            visible: root.navigationTrial && (root.studyingMyGame || root.openedIdentity.existing === true)
-            text: qsTr("In My games")
-            Layout.leftMargin: 8
+            visible: root.wholeGameReviewActive
+            text: wholeGameReview.positionOnly ? qsTr("Position analysis") : qsTr("Whole-game analysis")
         }
-
-
+        Button {
+            id: studyToolsButton
+            visible: root.wholeGameReviewActive
+            text: qsTr("Study tools")
+            onClicked: {
+                wholeGameReview.returnToGamePosition()
+                root.reviewToStudy()
+            }
+        }
+        Button {
+            visible: root.gameWorkspace && !root.wholeGameReviewActive && gameController.whole_game_busy
+            text: qsTr("Show analysis")
+            onClicked: {
+                if (wholeGameReview.positionOnly) root.wholeGameReviewActive = true
+                else root.openWholeGameReview(true)
+            }
+        }
+        Label {
+            visible: root.gameWorkspace
+            Layout.leftMargin: 12
+            Layout.fillWidth: true
+            Layout.minimumWidth: 0
+            elide: Text.ElideRight
+            textFormat: Text.PlainText
+            text: {
+                const game = boardPane.selectedGame
+                if (!game) return ""
+                const ranks = boardPane.studyPlayerRanks
+                const names = [game.black && game.black + (ranks.black ? " · " + ranks.black : ""),
+                               game.white && game.white + (ranks.white ? " · " + ranks.white : "")]
+                    .filter(Boolean).join(" — ")
+                return [names || game.reportTitle || qsTr("Current game"),
+                        ranks.date || game.reportDate || game.gameDate || game.date].filter(Boolean).join(" · ")
+            }
+            HoverHandler { id: gameHeadingHover }
+            ToolTip.visible: truncated && gameHeadingHover.hovered
+            ToolTip.text: text
+        }
 
         anchors {
             left: parent.left
@@ -4417,6 +4492,7 @@ menuBar: MenuBar {
         Label {
             Layout.fillWidth: true
             Layout.minimumWidth: 0
+            visible: !root.gameWorkspace
             Layout.maximumWidth: Math.min(implicitWidth, 400)
             Layout.leftMargin: 16
             horizontalAlignment: Text.AlignLeft
@@ -4434,11 +4510,11 @@ menuBar: MenuBar {
         }
         Label {
             Layout.leftMargin: 8
-            visible: root.projectPath.length > 0
+            visible: !root.gameWorkspace && root.projectPath.length > 0
                      && gameList.databaseProjectLoaded && !gameList.databaseLoading
             text: qsTr("· %1 games").arg(Number(gameList.databaseGameCount).toLocaleString(Qt.locale(), "f", 0))
         }
-        Item { Layout.fillWidth: true }
+        Item { visible: !root.gameWorkspace; Layout.fillWidth: true }
     }
 
     Rectangle {
@@ -4807,6 +4883,20 @@ menuBar: MenuBar {
 
         orientation: Qt.Horizontal
 
+        function fitTools() {
+            if (root.gameWorkspace && !resizing)
+                studyPane.SplitView.preferredWidth = width * uiSettings.studyToolsFraction
+        }
+        onWidthChanged: fitTools()
+        onResizingChanged: {
+            if (!resizing && root.gameWorkspace && width > 0)
+                uiSettings.studyToolsFraction = studyPane.width / width
+        }
+        Connections {
+            target: root
+            function onGameWorkspaceChanged() { Qt.callLater(mainSplitView.fitTools) }
+        }
+
         // Database browser pane
         GameList {
             id: gameList
@@ -4984,25 +5074,13 @@ menuBar: MenuBar {
             SplitView.fillWidth: true
         }
 
-        // Board and game-details pane
-        /*
-         * Study material uses the space vacated by the browser rather than
-         * consuming board height. Keep a maximum of two principal panes on
-         * screen: Browser + Board, or Board + Study.
-         *
-         * Source comments are the first occupant of this pane. My notes and
-         * other study material can later share this same area rather than
-         * creating additional permanent panes.
-         */
-        /*
-         * Study is the inspector beside the goban.
-         *
-         * Goban + long move slider stay together on the right.
-         * Navigation, investigation, metadata, annotations
-         * and board-view controls live here.
-         */
+        // Study and Review share the left pane's bounds and splitter.
         Frame {
             id: studyPane
+            // SplitView owns both dimensions. Do not derive them from the
+            // scrollable content that is itself sized to this viewport.
+            implicitWidth: 520
+            implicitHeight: 0
             enabled: !root.wholeGameReviewActive
 
             visible:
@@ -5010,15 +5088,27 @@ menuBar: MenuBar {
                 && (boardPane.selectedGame !== null
                     || root.studyPaneMode !== "document")
 
+            clip: true
             SplitView.minimumWidth: 360
             SplitView.preferredWidth: 520
-            SplitView.maximumWidth: 700
+            SplitView.maximumWidth: root.gameWorkspace ? Math.max(360, mainSplitView.width - 524) : 700
             SplitView.fillWidth: false
 
             padding: Kirigami.Units.smallSpacing
 
-            contentItem: ColumnLayout {
-                spacing: Kirigami.Units.smallSpacing
+            contentItem: ScrollView {
+                implicitWidth: 0
+                implicitHeight: 0
+                visible: !root.wholeGameReviewActive
+                clip: true
+                contentWidth: toolsColumn.width
+                contentHeight: toolsColumn.height
+                ColumnLayout {
+                    id: toolsColumn
+                    width: Math.max(studyPane.availableWidth,
+                        root.gameWorkspace ? Math.max(352, root.font.pixelSize * 25) : 0)
+                    height: Math.max(studyPane.availableHeight, root.gameWorkspace ? implicitHeight : 0)
+                    spacing: Kirigami.Units.smallSpacing
 
                 RowLayout {
                     visible: !root.navigationTrial
@@ -5079,6 +5169,8 @@ menuBar: MenuBar {
 
                                           Frame {
                                               id: gameDetailsFrame
+                                            visible: !root.gameWorkspace || studyToolsTabs.currentIndex === 0
+                                                || boardPane.matchOccurrences.length > 0 || boardPane.showingContinuationComparison
 
                                             Layout.fillWidth: true
 
@@ -5099,6 +5191,33 @@ menuBar: MenuBar {
 
                                             ColumnLayout {
                                                 id: gameDetailsContent
+                                                ColumnLayout {
+                                                    visible: studyToolsTabs.currentIndex === 0 && boardPane.sgfEditTool !== "move"
+                                                    Layout.fillWidth: true
+                                                    Button {
+                                                        visible: root.navigationTrial && root.canAddOpenedGame && !!root.openedIdentity.side && !root.openedIdentity.existing
+                                                        text: qsTr("Add to My games")
+                                                        onClicked: root.addCurrentOpenedGameToMyGames()
+                                                    }
+                                                    Label {
+                                                        visible: root.navigationTrial && (root.studyingMyGame || root.openedIdentity.existing === true)
+                                                        text: qsTr("In My games")
+                                                        Layout.leftMargin: 8
+                                                    }
+                                                    Button {
+                                                        visible: root.canAddOpenedGame && !root.openedIdentity.error
+                                                            && !root.openedIdentity.existing && !root.openedIdentity.side
+                                                        text: qsTr("This is my game…")
+                                                        onClicked: identifyStudyPlayer.open()
+                                                    }
+                                                    Label {
+                                                        visible: root.canAddOpenedGame && !!root.openedIdentity.error
+                                                        text: root.openedIdentity.error || ""
+                                                        textFormat: Text.PlainText
+                                                        wrapMode: Text.Wrap
+                                                        Layout.fillWidth: true
+                                                    }
+                                                }
                                                 anchors.fill: parent
                                                 spacing: 2
                                                 visible: root.playingGame
@@ -5111,27 +5230,10 @@ menuBar: MenuBar {
                                                     Label {
                                                         Layout.fillWidth: true
 
-                                                        text: {
-                                                            if (boardPane.selectedGame) {
-                                                                const ranks = boardPane.studyPlayerRanks
-                                                                const black = boardPane.selectedGame.black
-                                                                    + (ranks.black ? " · " + ranks.black : "")
-                                                                const white = boardPane.selectedGame.white
-                                                                    + (ranks.white ? " · " + ranks.white : "")
-                                                                if (boardPane.selectedGame.white.length > 0) {
-                                                                    return qsTr("%1 — %2")
-                                                                        .arg(black)
-                                                                        .arg(white)
-                                                                }
-
-                                                                return black
-                                                            }
-
-                                                            return gameList.searchResultsSelected
-                                                                ? qsTr("No search result selected")
-                                                                : ""
-                                                        }
-
+                                                        visible: !root.gameWorkspace
+                                                        text: boardPane.selectedGame
+                                                            ? [boardPane.selectedGame.black, boardPane.selectedGame.white].filter(Boolean).join(" — ")
+                                                            : gameList.searchResultsSelected ? qsTr("No search result selected") : ""
                                                         font.pixelSize: 16
                                                         elide: Text.ElideRight
                                                     }
@@ -5139,7 +5241,7 @@ menuBar: MenuBar {
                                                     Label {
                                                         visible: !root.playingGame
                                                                  && boardPane.selectedGame !== null
-                                                                 && boardPane.selectedGame.komi.length > 0
+                                                                 && !!boardPane.selectedGame.komi
 
                                                         text: qsTr("Komi %1")
                                                               .arg(boardPane.selectedGame
@@ -5158,12 +5260,9 @@ menuBar: MenuBar {
                                                                   && gameList.searchResultsSelected)
                                                                  || (boardPane.selectedGame
                                                                      && (
-                                                                         boardPane.selectedGame
-                                                                             .gameDate.length > 0
-                                                                         || boardPane.selectedGame
-                                                                             .result.length > 0
-                                                                         || boardPane.selectedGame
-                                                                             .eventName.length > 0
+                                                                         !root.gameWorkspace && !!boardPane.selectedGame.gameDate
+                                                                         || !!boardPane.selectedGame.result
+                                                                         || !!boardPane.selectedGame.eventName
                                                                      ))
                                                              )
                                                     Layout.fillWidth: true
@@ -5177,17 +5276,17 @@ menuBar: MenuBar {
 
                                                         let details = []
 
-                                                        if (boardPane.selectedGame.gameDate.length > 0) {
+                                                        if (!root.gameWorkspace && !!boardPane.selectedGame.gameDate) {
                                                             details.push(
                                                                         boardPane.selectedGame.gameDate)
                                                         }
 
-                                                        if (boardPane.selectedGame.result.length > 0) {
+                                                        if (!!boardPane.selectedGame.result) {
                                                             details.push(
                                                                         boardPane.selectedGame.result)
                                                         }
 
-                                                        if (boardPane.selectedGame.eventName.length > 0) {
+                                                        if (!!boardPane.selectedGame.eventName) {
                                                             details.push(
                                                                         boardPane.selectedGame.eventName)
                                                         }
@@ -5202,7 +5301,7 @@ menuBar: MenuBar {
                                                 }
 
                                                 RowLayout {
-                                                    visible: !root.playingGame
+                                                    visible: !root.playingGame && (!root.gameWorkspace || boardPane.matchOccurrences.length > 0)
                                                     Layout.fillWidth: true
                                                     spacing: 4
 
@@ -5470,144 +5569,6 @@ menuBar: MenuBar {
                                             }
                                         }
 
-                                        Button {
-                                            visible: root.canAddOpenedGame && !root.openedIdentity.error
-                                                && !root.openedIdentity.existing && !root.openedIdentity.side
-                                            text: qsTr("This is my game…")
-                                            onClicked: identifyStudyPlayer.open()
-                                        }
-                                        Label {
-                                            visible: root.canAddOpenedGame && !!root.openedIdentity.error
-                                            text: root.openedIdentity.error || ""
-                                            textFormat: Text.PlainText
-                                            wrapMode: Text.Wrap
-                                            Layout.fillWidth: true
-                                        }
-                                        Frame {
-                                            id: sourceCommentSection
-
-                                            visible:
-                                                !root.playingGame
-                                                && boardPane.selectedGame !== null
-
-                                            Layout.fillWidth: true
-                                            Layout.fillHeight: false
-                                            readonly property real heightLimit: Math.max(120, parent.height * 0.6)
-                                            readonly property real panelHeight: Math.max(120, Math.min(uiSettings.studyCommentHeight, heightLimit))
-                                            Layout.minimumHeight: panelHeight
-                                            Layout.preferredHeight: panelHeight
-                                            Layout.maximumHeight: panelHeight
-
-                                            contentItem: ColumnLayout {
-                                                spacing:
-                                                    Kirigami.Units.smallSpacing
-
-                                                                                                RowLayout {
-                                                    Layout.fillWidth: true
-                                                    spacing: Kirigami.Units.smallSpacing
-
-                                                    Label {
-                                                        Layout.fillWidth: true
-                                                        text: qsTr("SGF comment")
-                                                        font.bold: true
-                                                    }
-
-                                                                                                        Button {
-                                                        text:
-                                                            gameController.source_comment.length > 0
-                                                            ? qsTr("Edit comment…")
-                                                            : qsTr("Add comment…")
-
-                                                        ToolTip.visible: hovered
-                                                        ToolTip.text: qsTr(
-                                                            "Edit the SGF comment in the Study copy. "
-                                                            + "The original source is never changed.")
-
-                                                        onClicked:
-                                                            studyCommentDialog.openForCurrentPosition()
-                                                    }
-                                                }
-
-                                                Kirigami.Separator {
-                                                    Layout.fillWidth: true
-                                                }
-
-                                                ScrollView {
-                                                    id: sourceCommentScroll
-
-                                                    Layout.fillWidth: true
-                                                    Layout.fillHeight: true
-                                                    clip: true
-                                                    contentWidth: availableWidth
-                                                    ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
-
-                                                    TextArea {
-                                                        readonly property string localComment:
-                                                            root.localJosekiText(
-                                                                gameController.source_comment)
-                                                        width:
-                                                            sourceCommentScroll.availableWidth
-                                                        implicitWidth: 0
-
-                                                        text:
-                                                            localComment.length > 0
-                                                            ? localComment
-                                                            : qsTr(
-                                                                "No SGF comment at "
-                                                                + "this position.")
-
-                                                        readOnly: true
-                                                        selectByMouse: true
-                                                        wrapMode: TextEdit.WordWrap
-                                                        background: null
-
-                                                        opacity:
-                                                            localComment.length > 0
-                                                            ? 1.0
-                                                            : 0.55
-
-                                                        font.italic:
-                                                            localComment.length === 0
-                                                    }
-                                                }
-                                            }
-                                        }
-
-                                        Item {
-                                            visible: sourceCommentSection.visible
-                                            Layout.fillWidth: true
-                                            Layout.preferredHeight: 12
-                                            Layout.minimumHeight: 12
-                                            Layout.maximumHeight: 12
-                                            Rectangle {
-                                                anchors.centerIn: parent
-                                                width: 64; height: 3; radius: 1.5
-                                                color: commentResize.containsMouse || commentResize.pressed
-                                                       ? root.palette.highlight : root.palette.mid
-                                            }
-                                            MouseArea {
-                                                id: commentResize
-                                                anchors.fill: parent
-                                                hoverEnabled: true
-                                                cursorShape: Qt.SizeVerCursor
-                                                property real pressY: 0
-                                                property real startHeight: 0
-                                                onPressed: function(mouse) {
-                                                    pressY = mapToItem(root.contentItem, mouse.x, mouse.y).y
-                                                    startHeight = sourceCommentSection.height
-                                                }
-                                                onPositionChanged: function(mouse) {
-                                                    if (!pressed) return
-                                                    const y = mapToItem(root.contentItem, mouse.x, mouse.y).y
-                                                    uiSettings.studyCommentHeight = Math.max(120,
-                                                        Math.min(sourceCommentSection.heightLimit, startHeight + y - pressY))
-                                                }
-                                                onDoubleClicked: uiSettings.studyCommentHeight = 240
-                                                ToolTip.visible: containsMouse && !pressed
-                                                ToolTip.text: qsTr("Drag to resize comments. Double-click to reset the height.")
-                                            }
-                                        }
-
                                         StudyToolBar {
                                             id: studyToolBar
                                             visible: root.navigationTrial && !root.playingGame
@@ -5625,7 +5586,6 @@ menuBar: MenuBar {
                                                     ? (boardPane.sgfEditTool === "move" ? "moves" : "notes") : ""
                                             onToolSelected: function(tool) { root.trialTool(tool) }
                                             onSearchOptionsRequested: function(x, y) { trialPatternOptions.popup(x, y) }
-                                            onSaveRequested: root.saveCurrentStudy()
                                             Menu {
                                                 id: trialPatternOptions
                                                 MenuItem { action: selectAreaAction }
@@ -6525,6 +6485,40 @@ menuBar: MenuBar {
                                                              Layout.maximumHeight: implicitHeight
 
 
+                                                             readonly property bool idle: !gameController.katago_analysis_in_progress
+                                                                 && !gameController.whole_game_busy
+                                                             readonly property bool checkSaved: visible && idle && !root.wholeGameReviewActive
+                                                             property int lookup: 0
+                                                             property bool savedGame: false
+                                                             property bool savedPosition: false
+
+                                                             // Coalesce replay changes and discard replies from earlier nodes.
+                                                             function refreshSaved() {
+                                                                 lookup++
+                                                                 savedGame = false
+                                                                 savedPosition = false
+                                                                 if (checkSaved) savedLookup.restart()
+                                                                 else savedLookup.stop()
+                                                             }
+                                                             onCheckSavedChanged: refreshSaved()
+                                                             Timer {
+                                                                 id: savedLookup
+                                                                 interval: 150
+                                                                 onTriggered: gameController.checkSavedAnalysis(katagoPanel.lookup)
+                                                             }
+                                                             Connections {
+                                                                 target: gameController
+                                                                 enabled: katagoPanel.checkSaved
+                                                                 function onMove_numberChanged() { katagoPanel.refreshSaved() }
+                                                                 function onSgf_tree_current_nodeChanged() { katagoPanel.refreshSaved() }
+                                                                 function onSgf_tree_jsonChanged() { katagoPanel.refreshSaved() }
+                                                                 function onSavedAnalysisAvailable(request, game, position) {
+                                                                     if (request !== katagoPanel.lookup) return
+                                                                     katagoPanel.savedGame = game
+                                                                     katagoPanel.savedPosition = position
+                                                                 }
+                                                             }
+
                                                              Connections {
                                                                  target: boardPane
 
@@ -6539,35 +6533,46 @@ menuBar: MenuBar {
                                                              contentItem: ColumnLayout {
                                                                  spacing: 4
 
-                                                                 Flow {
-                                                                     Layout.fillWidth: true
-                                                                     spacing: 6
-                                                                     Button {
-                                                                         text: qsTr("Review whole game…")
-                                                                         enabled: !gameController.katago_analysis_in_progress && !gameController.whole_game_busy
-                                                                         onClicked: root.openWholeGameReview()
-                                                                         ToolTip.visible: hovered
-                                                                         ToolTip.text: qsTr("Open saved analysis or analyse all moves, with score and win-rate graphs.")
-                                                                     }
-                                                                     Button {
-                                                                         text: qsTr("Analyse this position")
-                                                                         enabled: !gameController.katago_analysis_in_progress && !gameController.whole_game_busy
-                                                                         onClicked: root.openPositionReview()
-                                                                         ToolTip.visible: hovered
-                                                                         ToolTip.text: qsTr("Analyse the displayed board and explore candidate moves.")
-                                                                     }
-                                                                 }
-
                                                                  Button {
-                                                                     text: qsTr("Set up KataGo…")
-                                                                     enabled: !gameController.katago_analysis_in_progress && !gameController.whole_game_busy
-                                                                     onClicked: katagoSetupDialog.open()
+                                                                     id: positionAnalysisButton
+                                                                     text: qsTr("Analyse this position")
+                                                                     enabled: katagoPanel.idle
+                                                                     onClicked: root.openPositionReview(false)
                                                                  }
-
-                                                                 RowLayout {
+                                                                 Button {
+                                                                     id: gameAnalysisButton
+                                                                     text: qsTr("Analyse whole game")
+                                                                     enabled: katagoPanel.idle
+                                                                     onClicked: {
+                                                                         root.openWholeGameReview(true)
+                                                                         wholeGameReview.showSettings()
+                                                                     }
+                                                                 }
+                                                                 Button {
+                                                                     id: savedAnalysisButton
+                                                                     visible: katagoPanel.savedGame
+                                                                     text: qsTr("Open saved analysis")
+                                                                     onClicked: root.openWholeGameReview()
+                                                                 }
+                                                                 Button {
+                                                                     visible: katagoPanel.savedPosition
+                                                                     text: qsTr("Open saved position analysis")
+                                                                     onClicked: root.openPositionReview(true)
+                                                                 }
+                                                                 Button {
+                                                                     id: analysisSettingsButton
+                                                                     text: qsTr("Analysis settings")
+                                                                     checkable: true
+                                                                 }
+                                                                 ColumnLayout {
+                                                                     visible: analysisSettingsButton.checked
                                                                      Layout.fillWidth: true
-                                                                     spacing: 6
-
+                                                                     spacing: 4
+                                                                     Label {
+                                                                         Layout.fillWidth: true
+                                                                         wrapMode: Text.Wrap
+                                                                         text: qsTr("Position defaults. Check visits, komi and rules in either analysis panel before starting.")
+                                                                     }
                                                                      Label {
                                                                          text: qsTr("Visit budget:")
                                                                      }
@@ -6627,14 +6632,10 @@ menuBar: MenuBar {
                                                                      }
                                                                  }
 
-                                                                 Item {
-                                                                     Layout.fillWidth: true
-                                                                 }
-
-                                                                 Label {
-                                                                     Layout.fillWidth: true
-                                                                     wrapMode: Text.WordWrap
-                                                                     text: qsTr("Analyse this position to compare candidate moves and explore their continuations on the board.")
+                                                                 Button {
+                                                                     text: qsTr("Set up KataGo…")
+                                                                     enabled: katagoPanel.idle
+                                                                     onClicked: katagoSetupDialog.open()
                                                                  }
                                                              }
                                                          }
@@ -6947,7 +6948,7 @@ RowLayout {
                                             Layout.fillHeight: true
                                         }
 
-                                        RowLayout {
+                                        Flow {
                                             Layout.fillWidth: true
                                             spacing: Kirigami.Units.smallSpacing
 
@@ -6995,10 +6996,15 @@ RowLayout {
                                                 }
                                             }
 
-                                            Item {
-                                                Layout.fillWidth: true
+                                            Button {
+                                                objectName: "studySave"
+                                                text: qsTr("Save study")
+                                                ToolTip.visible: hovered
+                                                ToolTip.text: qsTr("Keep this game and its variations in Saved studies. Saving again updates the same study.")
+                                                visible: studyToolBar.visible
+                                                enabled: studyToolBar.enabled
+                                                onClicked: root.saveCurrentStudy()
                                             }
-
                                             Button {
                                                 visible: !root.navigationTrial
                                                 text: qsTr("Close study")
@@ -7396,9 +7402,10 @@ RowLayout {
                     }
                 }
             }
+            } // ScrollView
         }
 
-                Pane {
+        Pane {
             id: boardPane
             enabled: !root.navigationHomeVisible
 
@@ -8485,9 +8492,14 @@ RowLayout {
                  */
                 clearContinuationMap()
 
+                if (root.wholeGameReviewActive && !wholeGameReview.navigating) {
+                    wholeGameReview.returnToGamePosition()
+                    if (wholeGameReview.positionOnly) {
+                        if (moveNumber === gameController.move_number) return
+                        root.reviewToStudy()
+                    }
+                }
                 if (gameController.showPosition(moveNumber)) {
-                    if (root.wholeGameReviewActive && wholeGameReview.previewActive)
-                        wholeGameReview.returnToGamePosition()
                     applyLoadedPosition()
                 } else {
                     goBoard.stones = []
@@ -8503,7 +8515,7 @@ RowLayout {
 
 
 
-            SplitView.minimumWidth:
+            SplitView.minimumWidth: root.gameWorkspace ? 514 :
                 Math.min(
                     780,
                     Math.max(
@@ -8512,8 +8524,125 @@ RowLayout {
                         - (root.browserExpanded ? 420 : 360)))
             SplitView.preferredWidth: 780
 
-            ColumnLayout {
+            SplitView {
+                id: boardSplit
                 anchors.fill: parent
+                onResizingChanged: {
+                    if (!resizing && centreSplit.visible && width > 0)
+                        uiSettings.studyTreeFraction = centreSplit.width / width
+                }
+                onWidthChanged: if (!resizing) centreSplit.SplitView.preferredWidth = width * uiSettings.studyTreeFraction
+
+                SplitView {
+                    id: centreSplit
+                    orientation: Qt.Vertical
+                    visible: root.gameWorkspace
+                    SplitView.minimumWidth: Math.min(194, Math.max(180, root.font.pixelSize * 9))
+                    SplitView.maximumWidth: Math.max(centreSplit.SplitView.minimumWidth, boardSplit.width - 330)
+                    SplitView.preferredWidth: boardSplit.width * uiSettings.studyTreeFraction
+                    onResizingChanged: {
+                        if (!resizing && height > 0)
+                            uiSettings.studyCommentFraction = sourceCommentSection.height / height
+                    }
+                    onHeightChanged: {
+                        if (!resizing)
+                            sourceCommentSection.SplitView.preferredHeight = height * uiSettings.studyCommentFraction
+                    }
+
+                    Item {
+                        id: treeHost
+                        SplitView.fillHeight: true
+                        SplitView.minimumHeight: 140
+                    }
+
+                    Frame {
+                        id: sourceCommentSection
+
+                        SplitView.minimumHeight: Math.max(120, root.font.pixelSize * 7)
+                        SplitView.preferredHeight: centreSplit.height * uiSettings.studyCommentFraction
+
+                        contentItem: ColumnLayout {
+                            spacing:
+                                Kirigami.Units.smallSpacing
+
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: Kirigami.Units.smallSpacing
+
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: qsTr("SGF comment")
+                                    font.bold: true
+                                }
+
+                                Button {
+                                    visible: !root.wholeGameReviewActive
+                                    Layout.maximumWidth: sourceCommentSection.availableWidth
+                                    text:
+                                        gameController.source_comment.length > 0
+                                        ? qsTr("Edit comment…")
+                                        : qsTr("Add comment…")
+
+                                    ToolTip.visible: hovered
+                                    ToolTip.text: qsTr(
+                                        "Edit the SGF comment in the Study copy. "
+                                        + "The original source is never changed.")
+
+                                    onClicked:
+                                        studyCommentDialog.openForCurrentPosition()
+                                }
+                            }
+
+                            Kirigami.Separator {
+                                Layout.fillWidth: true
+                            }
+
+                            ScrollView {
+                                id: sourceCommentScroll
+
+                                Layout.fillWidth: true
+                                Layout.fillHeight: true
+                                clip: true
+                                contentWidth: availableWidth
+                                ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+
+                                TextArea {
+                                    readonly property string localComment:
+                                        gameController.source_comment
+                                    width:
+                                        sourceCommentScroll.availableWidth
+                                    implicitWidth: 0
+
+                                    text:
+                                        localComment.length > 0
+                                        ? localComment
+                                        : qsTr(
+                                            "No SGF comment at "
+                                            + "this position.")
+
+                                    textFormat: TextEdit.PlainText
+                                    readOnly: true
+                                    selectByMouse: true
+                                    wrapMode: TextEdit.Wrap
+                                    background: null
+
+                                    opacity:
+                                        localComment.length > 0
+                                        ? 1.0
+                                        : 0.55
+
+                                    font.italic:
+                                        localComment.length === 0
+                                }
+                            }
+                        }
+                    }
+
+                }
+
+            ColumnLayout {
+                SplitView.fillWidth: true
+                SplitView.minimumWidth: root.gameWorkspace ? 310 : 0
                 spacing: 6
 
                 Frame {
@@ -8534,7 +8663,7 @@ RowLayout {
                      * Wider layouts can still give the tree all spare space.
                      */
                     readonly property real treeColumnMinimumWidth:
-                        hasGameTree || hasJosekiTree
+                        (hasGameTree && !root.gameWorkspace) || hasJosekiTree
                         ? Math.min(Kirigami.Units.gridUnit * 10,
                                    Math.max(0, availableWidth) * 0.4)
                         : 0
@@ -8553,8 +8682,8 @@ RowLayout {
                      * pane.
                      */
                     Layout.minimumWidth: 0
-                    Layout.preferredWidth: boardPane.availableWidth
-                    Layout.maximumWidth: boardPane.availableWidth
+                    Layout.preferredWidth: parent.width
+                    Layout.maximumWidth: parent.width
 
                     /*
                      * Prefer a full-width square goban when vertical space
@@ -8570,13 +8699,14 @@ RowLayout {
 
                     Frame {
                         id: sgfTreeFrame
+                        parent: root.gameWorkspace ? treeHost : boardFrame.contentItem
                         enabled: !root.patternSearchBusy
 
                         anchors.left: parent.left
                         anchors.top: parent.top
                         anchors.bottom: parent.bottom
 
-                        width:
+                        width: root.gameWorkspace ? parent.width :
                             Math.max(
                                 0,
                                 goBoard.x
@@ -8997,20 +9127,7 @@ RowLayout {
                                                 if (node === null)
                                                     return
 
-                                                boardPane
-                                                    .clearContinuationMap()
-
-                                                if (gameController
-                                                        .showStudyStructureNode(
-                                                            Number(
-                                                                node.id))) {
-                                                    boardPane
-                                                        .applyLoadedPosition()
-                                                } else {
-                                                    console.warn(
-                                                        gameController
-                                                            .error_message)
-                                                }
+                                                root.selectTreeNode(Number(node.id))
                                             }
                                     }
                                 }
@@ -9467,6 +9584,7 @@ RowLayout {
 
 
                         anchors.right: parent.right
+                        anchors.rightMargin: root.gameWorkspace ? (parent.width - width) / 2 : 0
                         anchors.verticalCenter: parent.verticalCenter
 
                         width: Math.max(0, Math.min(
@@ -9617,7 +9735,7 @@ RowLayout {
                     Layout.fillWidth: false
                     Layout.preferredWidth: goBoard.width
                     Layout.maximumWidth: goBoard.width
-                    Layout.alignment: Qt.AlignRight
+                    Layout.alignment: root.gameWorkspace ? Qt.AlignHCenter : Qt.AlignRight
                     spacing: 4
 
                     Item {
@@ -9626,7 +9744,7 @@ RowLayout {
                         Layout.preferredWidth: 0
                         Button {
                             id: returnToJosekiButton
-                            visible: !root.wholeGameReviewActive
+                            visible: !root.wholeGameReviewActive && enabled
                             anchors.left: parent.left
                             anchors.verticalCenter: parent.verticalCenter
                             text: qsTr("Return to joseki")
@@ -9692,7 +9810,7 @@ RowLayout {
                     Layout.leftMargin: 0
                     Layout.rightMargin: 0
                     Layout.bottomMargin: 4
-                    Layout.alignment: Qt.AlignRight
+                    Layout.alignment: root.gameWorkspace ? Qt.AlignHCenter : Qt.AlignRight
                     spacing: 0
 
                     Label {
@@ -9869,6 +9987,7 @@ RowLayout {
 
 
             } // surrounding ColumnLayout
+            } // boardSplit
         } // boardPane
 
     } // mainSplitView

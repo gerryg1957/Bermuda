@@ -160,13 +160,13 @@ version 8 or the compact move-file format. Old 0.8.3 builds can still open it.
 
 ## Adding a study to My games (23 November 2026)
 
-Study → Open… still accepts any SGF without importing it. If exactly one player
+Study → Open… still accepts any SGF without importing it. Open **Game / notes**
+for personal-game identification. If exactly one player
 is recognised through Manage my names, **Add to My games** is offered. A game
 already in the personal collection shows **In My games**, including when its
 SGF is reopened under another filename.
 
-For an unfamiliar or ambiguous name, use **This is my game…** beside the study
-comments. Select Black or White, then add the game. The default is **Just this
+For an unfamiliar or ambiguous name, use **This is my game…** in **Game / notes**. Select Black or White, then add the game. The default is **Just this
 game**: only that game's player is linked to your identity. Optionally tick
 **Remember this name for future games** to add the exact spelling to Manage my
 names. This is useful for tournament records using your real name. Remembered

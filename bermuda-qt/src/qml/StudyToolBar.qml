@@ -11,7 +11,6 @@ Flow {
     property string activeTool: ""
     signal toolSelected(string tool)
     signal searchOptionsRequested(real x, real y)
-    signal saveRequested()
 
     Button {
         objectName: "studyNotes"
@@ -66,12 +65,5 @@ Flow {
         text: qsTr("Influence")
         highlighted: tools.activeTool === "influence"
         onClicked: tools.toolSelected("influence")
-    }
-    Button {
-        objectName: "studySave"
-        text: qsTr("Save study")
-        ToolTip.visible: hovered
-        ToolTip.text: qsTr("Keep this game and its variations in Saved studies. Saving again updates the same study.")
-        onClicked: tools.saveRequested()
     }
 }
