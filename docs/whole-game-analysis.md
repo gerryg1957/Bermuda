@@ -188,6 +188,9 @@ study** saves the entire suggested line, even if you stopped partway through.
    **Save variation to Study**. This opens Study with the displayed suggestion
    up to your starting step followed by your remaining moves. A failed save
    leaves the experiment open for retry.
+5. After saving a move, engine line or variation, choose **Continue playing**
+   in [Study](study-and-my-games.md#bring-a-review-experiment-into-study) to
+   play from the end. **Back** now returns to the decision and keeps the line.
 
 The graph, estimates and decision still refer to the recorded game. Deeper
 search and **Why not this?** are available again after returning. To analyse

@@ -3,19 +3,27 @@
 ## Try a variation
 
 1. Open a game and go to the position **before** the move you want to change.
-2. Choose **Study → Moves → Play moves**.
+2. Choose **Play variation**. **Playing variation** means the board accepts
+   moves. The same button now says **Done**.
 3. Click a legal point to play the next move. An existing continuation is
    followed; a different move creates a new variation and preserves the old one.
 4. Keep clicking to play out the variation. Colours alternate normally and
    the tree follows the position being displayed. **Pass** also adds or follows
    a continuation.
 5. Click another node in the game tree to return to the original line or
-   another variation. With Play moves active, you can continue from that node.
-6. Choose **Done** to stop adding moves. It does not discard the variation.
+   another variation. While playing, you can continue from that node.
+6. Choose **Done** to stop at the current position, or **Back** beside
+   **Home** to return to where you started. Both keep the variation and edits.
+
+**Back** still works after **Done**. Starting another variation sets a new
+return point. Once you have returned, **Back** goes to the source workspace
+when available, otherwise Home. Opening another document, undoing the creation
+of the starting node or restructuring the tree clears the return point.
+This includes deleting a branch, promoting a line or inserting an empty node.
 
 Undo and Redo apply to Study edits. Study changes are saved to the Study Library;
 they do not overwrite the original professional or personal database game.
-Tree editing commands remain under **Study → Edit → Tree**.
+Tree editing commands remain under **Game / notes → Edit → Tree**.
 
 ## Bring a Review experiment into Study
 
@@ -25,7 +33,12 @@ replies without creating a study. **Undo** removes the last reply.
 **Save variation to Study** adds the displayed part of the suggestion and
 your subsequent moves as one undoable Study edit. Matching moves are reused,
 and existing branches and comments are kept. The imported game or external
-SGF stays unchanged. Use **Back** to discard the line before saving.
+SGF stays unchanged. In Review, **Back** discards an unsaved trial.
+
+After saving a move, engine line or manual variation, Study displays its last
+position. Choose **Continue playing** to extend it. **Back** returns to the
+original decision and keeps the saved line and any extra moves. If you select
+a different position first, **Play variation** starts there instead.
 
 ## Remove a game from My Games
 
@@ -71,7 +84,7 @@ to be checked on the development machine.
 
 Insert node creates a selectable empty node. Select it and use Add/Edit comment
 in the SGF comment panel to annotate that exact node; neighbouring comments stay
-on their own nodes. Under Study → Moves, choose Play moves and optionally
+on their own nodes. Choose **Play variation** and optionally
 Next: Black or Next: White. The choice applies to the next move or pass, then
 returns to automatic alternation. A new continuation branches immediately after
 the selected node and preserves the previous continuation. Undo/Redo and Study

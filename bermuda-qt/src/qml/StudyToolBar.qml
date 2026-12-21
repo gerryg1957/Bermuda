@@ -5,6 +5,8 @@ import QtQuick.Controls
 Flow {
     id: tools
     spacing: 4
+    property bool canContinue: false
+    property bool playingVariation: false
     property bool canEditMoves: true
     property string activeTool: ""
     signal toolSelected(string tool)
@@ -20,12 +22,15 @@ Flow {
     }
     Button {
         objectName: "studyMoves"
-        text: qsTr("Moves / variations")
+        text: tools.playingVariation ? qsTr("Done")
+            : tools.canContinue ? qsTr("Continue playing") : qsTr("Play variation")
         enabled: tools.canEditMoves
-        highlighted: tools.activeTool === "moves"
+        highlighted: tools.playingVariation || tools.canContinue
         ToolTip.visible: hovered
-        ToolTip.text: qsTr("Play a different continuation on the board to create a branch. The original line is kept.")
-        onClicked: tools.toolSelected("moves")
+        ToolTip.text: tools.playingVariation ? qsTr("Stop playing and keep the variation.")
+            : tools.canContinue ? qsTr("Play from the end of the saved line.")
+            : qsTr("Play a different continuation on the board to create a branch. The original line is kept.")
+        onClicked: tools.toolSelected(tools.playingVariation ? "notes" : "moves")
     }
     Row {
         spacing: 0

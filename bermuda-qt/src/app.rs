@@ -63,6 +63,7 @@ mod ffi {
         #[qproperty(QString, sgf_tree_json)]
         #[qproperty(i32, sgf_tree_current_node)]
         #[qproperty(QString, board_markup_json)]
+        #[qproperty(bool, can_continue_study)]
         #[qproperty(bool, can_undo_study_edit)]
         #[qproperty(bool, can_redo_study_edit)]
         #[qproperty(QString, error_message)]
@@ -247,6 +248,14 @@ mod ffi {
             tool: &QString,
             text: &QString,
         ) -> bool;
+
+        #[qinvokable]
+        #[cxx_name = "beginStudyVariation"]
+        fn begin_study_variation(self: Pin<&mut BermudaApp>) -> bool;
+
+        #[qinvokable]
+        #[cxx_name = "returnToStudyStart"]
+        fn return_to_study_start(self: Pin<&mut BermudaApp>) -> bool;
 
         #[qinvokable]
         #[cxx_name = "undoStudyEdit"]
@@ -450,12 +459,15 @@ mod ffi {
 struct StudyHistoryEntry {
     collection: Collection,
     metadata: StudyDocumentMetadata,
+    restructures_tree: bool,
     selection: Option<StudySourceLocation>,
     move_number: i32,
 }
 
 #[derive(Debug, Clone, Default)]
 struct StudyEditHistory {
+    // Session navigation only. Never restore a consumed start from a snapshot.
+    start_path: Option<Vec<usize>>,
     undo: Vec<StudyHistoryEntry>,
     redo: Vec<StudyHistoryEntry>,
 }
@@ -469,6 +481,12 @@ impl StudyEditHistory {
 
     fn push_redo(&mut self, entry: StudyHistoryEntry) {
         Self::push_limited(&mut self.redo, entry);
+    }
+
+    fn record_tree_edit(&mut self, mut entry: StudyHistoryEntry) {
+        self.start_path = None;
+        entry.restructures_tree = true;
+        self.record_edit(entry);
     }
 
     fn record_edit(&mut self, entry: StudyHistoryEntry) {
@@ -642,6 +660,7 @@ pub struct BermudaAppRust {
     sgf_tree_json: QString,
     sgf_tree_current_node: i32,
     board_markup_json: QString,
+    can_continue_study: bool,
     can_undo_study_edit: bool,
     can_redo_study_edit: bool,
     error_message: QString,
@@ -691,6 +710,7 @@ impl Default for BermudaAppRust {
             sgf_tree_json: QString::from("[]"),
             sgf_tree_current_node: -1,
             board_markup_json: QString::from("[]"),
+            can_continue_study: false,
             can_undo_study_edit: false,
             can_redo_study_edit: false,
             error_message: QString::default(),
@@ -2218,6 +2238,40 @@ impl ffi::BermudaApp {
         }
     }
 
+    fn begin_study_variation(mut self: Pin<&mut Self>) -> bool {
+        // The Review save already captured the decision. Any intervening
+        // position change cancels the one-shot offer to extend that line.
+        if self.rust().can_continue_study {
+            self.as_mut().set_can_continue_study(false);
+            return true;
+        }
+        let turn = self.rust().move_number;
+        let selected = self.rust().sgf_tree_current_node;
+        let mut rust = self.as_mut().rust_mut();
+        let Some(document) = rust.loaded_document.as_mut() else { return false };
+        let result = selected_study_source(document, turn, selected)
+            .and_then(|source| remember_study_start(document, &source));
+        drop(rust);
+        if let Err(error) = result {
+            self.as_mut().set_error_message(QString::from(error));
+            return false;
+        }
+        true
+    }
+
+    fn return_to_study_start(mut self: Pin<&mut Self>) -> bool {
+        let Some(node) = self.rust().loaded_document.as_ref().and_then(study_start_node) else {
+            return false;
+        };
+        if !self.as_mut().show_study_structure_node(node) {
+            return false;
+        }
+        if let Some(document) = self.as_mut().rust_mut().loaded_document.as_mut() {
+            document.study.history.start_path = None;
+        }
+        true
+    }
+
     fn undo_study_edit(mut self: Pin<&mut Self>) -> bool {
         self.as_mut().set_error_message(QString::default());
 
@@ -2884,25 +2938,16 @@ impl ffi::BermudaApp {
         let result = (|| -> Result<(LoadedDocument, i32), String> {
             if self.as_ref().rust().whole_game_busy { return Err("Pause analysis before saving a continuation".into()); }
             let (result, candidate) = self.as_ref().get_ref().checked_whole_game_candidate(turn, candidate)?;
-            let mut document = self.as_ref().rust().loaded_document.clone().ok_or("No game loaded")?;
-            let history = study_history_entry(&document, turn, None)?;
-            let source = study_comment_edit_target(&mut document, turn)?.0;
-            let mut collection = document.study.collection.clone().ok_or("Study collection unavailable")?;
+            let document = self.as_ref().rust().loaded_document.clone().ok_or("No game loaded")?;
             let vertices = review_line(&candidate.principal_variation, steps, &manual.to_string())?;
-            let end = insert_analysis_continuation(&mut collection, &source, result.current_player, &vertices)?;
-            let tree = build_study_tree(&collection).map_err(|e| e.to_string())?;
-            let node = tree.node_id_for_source(&end).ok_or("Saved continuation disappeared")?;
-            document.study.collection = Some(collection);
-            document.study_tree = Some(tree);
-            let display_move = activate_study_tree_node(&mut document, node)?;
-            persist_study_document(&mut document)?;
-            document.study.history.record_edit(history);
-            Ok((document, display_move))
+            save_review_line(document, turn, result.current_player, &vertices)
         })();
         match result {
             Ok((document, display_move)) => {
                 self.as_mut().rust_mut().loaded_document = Some(document);
-                self.as_mut().show_cached_position(display_move)
+                let shown = self.as_mut().show_cached_position(display_move);
+                self.as_mut().set_can_continue_study(shown);
+                shown
             }
             Err(error) => { self.as_mut().set_error_message(QString::from(error)); false }
         }
@@ -3662,6 +3707,7 @@ impl ffi::BermudaApp {
 
         match result {
             Ok((position, tree_json, current_tree_node, markup_json)) => {
+                self.as_mut().set_can_continue_study(false);
                 // Every successful position presentation invalidates the previous
                 // analysis, including new games and sibling variations at the
                 // same move number. Cancel before publishing the new board so
@@ -3723,6 +3769,7 @@ impl ffi::BermudaApp {
         self.as_mut().set_sgf_tree_json(QString::from("[]"));
         self.as_mut().set_sgf_tree_current_node(-1);
         self.as_mut().set_board_markup_json(QString::from("[]"));
+        self.as_mut().set_can_continue_study(false);
         self.as_mut().set_can_undo_study_edit(false);
         self.as_mut().set_can_redo_study_edit(false);
     }
@@ -4404,6 +4451,7 @@ fn study_history_entry(
     Ok(StudyHistoryEntry {
         collection,
         metadata: document.study.metadata.clone(),
+        restructures_tree: false,
         selection: structural_selection.or(replay_selection),
         move_number,
     })
@@ -4490,7 +4538,7 @@ fn step_study_history(
     let previous = document.clone();
 
     let result = (|| {
-        let current = study_history_entry(document, move_number, Some(structural_node))?;
+        let mut current = study_history_entry(document, move_number, Some(structural_node))?;
 
         let target = if undo {
             document
@@ -4508,13 +4556,23 @@ fn step_study_history(
                 .ok_or_else(|| "nothing to redo".to_owned())?
         };
 
+        current.restructures_tree = target.restructures_tree;
+        if target.restructures_tree {
+            document.study.history.start_path = None;
+        }
         if undo {
             document.study.history.push_redo(current);
         } else {
             document.study.history.push_undo(current);
         }
 
-        restore_study_history_entry(document, target)
+        let selection = restore_study_history_entry(document, target)?;
+        // Undo can remove the starting node. Forget it before a later move
+        // can occupy the same child slot, even if the user subsequently redoes.
+        if study_start_node(document).is_none() {
+            document.study.history.start_path = None;
+        }
+        Ok(selection)
     })();
 
     match result {
@@ -4723,6 +4781,35 @@ fn study_comment_edit_target(
     Ok((node.source.clone(), node.comment_sources.clone()))
 }
 
+// Child ordinals survive SGF sequence splits and depth-first renumbering
+// when adding a continuation. Deletion, promotion and insertion invalidate
+// this path in both directions through history.
+fn remember_study_start(document: &mut LoadedDocument, source: &StudySourceLocation) -> Result<(), String> {
+    let collection = document.study.collection.as_ref().ok_or("Study collection unavailable")?;
+    let tree = bermuda::build_study_structure_tree(collection)?;
+    let mut id = tree.node_id_for_source(source).ok_or("Missing Study start")?;
+    let mut path = Vec::new();
+    while let Some(parent) = tree.nodes[id].parent {
+        let index = tree.nodes[parent].children.iter().position(|&child| child == id)
+            .ok_or("Missing Study child")?;
+        path.push(index);
+        id = parent;
+    }
+    path.reverse();
+    document.study.history.start_path = Some(path);
+    Ok(())
+}
+
+fn study_start_node(document: &LoadedDocument) -> Option<i32> {
+    let path = document.study.history.start_path.as_ref()?;
+    let tree = bermuda::build_study_structure_tree(document.study.collection.as_ref()?).ok()?;
+    let mut id = tree.nodes.first()?.id;
+    for &index in path {
+        id = *tree.nodes.get(id)?.children.get(index)?;
+    }
+    i32::try_from(id).ok()
+}
+
 fn selected_study_source(
     document: &mut LoadedDocument, move_number: i32, selected: i32,
 ) -> Result<StudySourceLocation, String> {
@@ -4859,7 +4946,7 @@ fn update_study_delete_from_here(
         let display_move = activate_study_structure_node(document, selected_id)?;
 
         persist_study_document(document)?;
-        document.study.history.record_edit(history_entry);
+        document.study.history.record_tree_edit(history_entry);
 
         let selected_id = i32::try_from(selected_id)
             .map_err(|_| "selected SGF node is too large for the Qt interface".to_owned())?;
@@ -4952,7 +5039,7 @@ fn update_study_main_variation(
         let display_move = activate_study_structure_node(document, selected_id)?;
 
         persist_study_document(document)?;
-        document.study.history.record_edit(history_entry);
+        document.study.history.record_tree_edit(history_entry);
 
         let selected_id = i32::try_from(selected_id)
             .map_err(|_| "selected SGF node is too large for the Qt interface".to_owned())?;
@@ -5046,7 +5133,7 @@ fn update_study_node_insertion(
 
         persist_study_document(document)?;
 
-        document.study.history.record_edit(history_entry);
+        document.study.history.record_tree_edit(history_entry);
 
         let inserted_id = i32::try_from(inserted_id)
             .map_err(|_| "inserted SGF node is too large for the Qt interface".to_owned())?;
@@ -5114,6 +5201,27 @@ fn analysis_vertex_on_board(board: &Board, vertex: AnalysisVertex) -> Result<Opt
 }
 
 // Build the entire line in a copy: an illegal later move cannot leave a partial edit.
+fn save_review_line(
+    mut document: LoadedDocument,
+    turn: i32,
+    player: Colour,
+    vertices: &[AnalysisVertex],
+) -> Result<(LoadedDocument, i32), String> {
+    let history = study_history_entry(&document, turn, None)?;
+    let source = study_comment_edit_target(&mut document, turn)?.0;
+    remember_study_start(&mut document, &source)?;
+    let mut collection = document.study.collection.clone().ok_or("Study collection unavailable")?;
+    let end = insert_analysis_continuation(&mut collection, &source, player, vertices)?;
+    let tree = build_study_tree(&collection).map_err(|e| e.to_string())?;
+    let node = tree.node_id_for_source(&end).ok_or("Saved continuation disappeared")?;
+    document.study.collection = Some(collection);
+    document.study_tree = Some(tree);
+    let display_move = activate_study_tree_node(&mut document, node)?;
+    persist_study_document(&mut document)?;
+    document.study.history.record_edit(history);
+    Ok((document, display_move))
+}
+
 fn insert_analysis_continuation(
     collection: &mut Collection, source: &StudySourceLocation, mut colour: Colour,
     vertices: &[AnalysisVertex],
@@ -6495,6 +6603,66 @@ mod played_game_record_tests {
         }, 0);
         assert_eq!(fs::read_to_string(&source).unwrap(), original);
         assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 1);
+    }
+
+    fn variation_fixture(temp: &tempfile::TempDir) -> LoadedDocument {
+        let source = temp.path().join("source.sgf");
+        fs::write(&source, "(;SZ[19];B[dd]C[decision];W[pp])").unwrap();
+        let mut document = load_sgf_document(source.to_str().unwrap()).unwrap();
+        document.study.library_path = Some(temp.path().join("study.sgf"));
+        document
+    }
+
+    #[test]
+    fn study_review_handover_extends_saved_end_and_returns_without_editing() {
+        let temp = tempfile::tempdir().unwrap();
+        let original = variation_fixture(&temp);
+        let line = [AnalysisVertex::Pass, AnalysisVertex::Point(bermuda::AnalysisPoint { x: 1, y: 1 })];
+        let (mut doc, end) = save_review_line(original.clone(), 1, Colour::White, &line).unwrap();
+        assert_eq!(end, 3);
+        assert_eq!(doc.study.history.undo.len(), 1);
+        assert_eq!(update_study_move(&mut doc, end, -1, "auto", None).unwrap(), 4);
+        let saved = fs::read(temp.path().join("study.sgf")).unwrap();
+        let start = study_start_node(&doc).unwrap();
+        assert_eq!(activate_study_structure_node(&mut doc, start as usize).unwrap(), 1);
+        assert_eq!(doc.positions[1].board, original.positions[1].board);
+        assert_eq!(doc.study.history.undo.len(), 2);
+        assert_eq!(fs::read(temp.path().join("study.sgf")).unwrap(), saved);
+        let game = &doc.study.collection.as_ref().unwrap().trees[0];
+        assert_eq!(game.sequence[1].first("C"), Some("decision"));
+        assert_eq!(game.variations[0].sequence[0].first("W"), Some("pp"));
+        assert_eq!(game.variations[1].sequence.len(), 3);
+        assert_eq!(study_start_node(&original), None);
+        assert_eq!(fs::read_to_string(temp.path().join("source.sgf")).unwrap(),
+            "(;SZ[19];B[dd]C[decision];W[pp])");
+    }
+
+    #[test]
+    fn study_start_survives_branch_split_and_history_but_never_reuses_removed_slot() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut doc = variation_fixture(&temp);
+        let source = selected_study_source(&mut doc, 2, 2).unwrap();
+        remember_study_start(&mut doc, &source).unwrap();
+        update_study_move(&mut doc, 1, 1, "auto", None).unwrap();
+        assert_eq!(study_start_node(&doc), Some(2));
+        step_study_history(&mut doc, 2, 3, true).unwrap();
+        assert_eq!(study_start_node(&doc), Some(2));
+        step_study_history(&mut doc, 1, 1, false).unwrap();
+        assert_eq!(study_start_node(&doc), Some(2));
+        let branch = selected_study_source(&mut doc, 2, 3).unwrap();
+        remember_study_start(&mut doc, &branch).unwrap();
+        assert_eq!(study_start_node(&doc), Some(3));
+        step_study_history(&mut doc, 2, 3, true).unwrap();
+        assert_eq!(study_start_node(&doc), None);
+        step_study_history(&mut doc, 1, 1, false).unwrap();
+        assert_eq!(study_start_node(&doc), None);
+        remember_study_start(&mut doc, &branch).unwrap();
+        update_study_delete_from_here(&mut doc, 2, 2).unwrap();
+        assert_eq!(study_start_node(&doc), None);
+        let remaining = selected_study_source(&mut doc, 2, 2).unwrap();
+        remember_study_start(&mut doc, &remaining).unwrap();
+        step_study_history(&mut doc, 2, 2, true).unwrap();
+        assert_eq!(study_start_node(&doc), None);
     }
 
     #[test]

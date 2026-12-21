@@ -42,6 +42,28 @@ rescoring has been approved. The existing packaging hold remains in force.
 
 ## Latest workflow update
 
+21 December 2026 — [Study workflow, first pass](study-and-my-games.md#try-a-variation)
+(Parts 7–9, implemented for review). Preserve the game that was played.
+Explore the game that might have been played. **Play variation** changes to
+**Done** while **Playing variation** shows the board accepts moves. **Back**
+beside Home returns to the starting node and keeps edits. A subsequent Back
+uses the available source workspace or Home. Explicit Review saves offer
+**Continue playing** at the saved end, with Back returning to the decision.
+Manual play from any displayed Review step still needs no save.
+
+The return point belongs to the open document. Branch additions preserve it.
+Undoing its creation or restructuring the tree clears it to prevent a return
+to a different node. The original assessment, analysis, budgets, BQI and
+schema are unchanged. Defer **Save up to here**, save-control consolidation
+and automatic-save feedback to the second pass.
+
+Disposable checks passed for 10 desktop Study tests, six candidate tests and
+51 core Study tests. Offscreen Qt 6 covered the Study toolbar, both embedded
+Review fixtures, Review budget and release startup. PySide6 was unavailable
+for the full Python harnesses. The entry and Back script, qmllint6, diff
+check and release desktop build passed with existing QML application import
+and unused Rust import warnings. Interactive acceptance remains open.
+
 21 December 2026 — Review search budget (Parts 7–9 and P1-06, implemented
 for review). Multiplying saved visits by five caused unintended requests of
 63,905 and 100,000 visits. The deeper budget now starts at 1,000 and only

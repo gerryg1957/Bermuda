@@ -51,9 +51,10 @@ with no option to select the old UI.
 ## Study controls repair — 8 November 2026
 
 Study tools now share a wrapping toolbar below comments. Game / notes opens
-annotation tools. Moves / variations enters move entry directly: play a different
-continuation to branch, follow an existing continuation without duplicating it,
-and use Done to leave move entry. Pattern search, Search options, KataGo and
+annotation tools. **Play variation** lets you follow an existing continuation
+or branch. **Done** stops move entry. **Back** beside **Home** returns to
+the starting node and keeps your work. See [Study](study-and-my-games.md)
+for continuing a saved Review line. Pattern search, Search options, KataGo and
 Influence remain together here. Switching tools clears active move/annotation
 entry so a hidden control cannot consume board clicks. Joseki keeps local
 Pattern search, KataGo and Influence controls.

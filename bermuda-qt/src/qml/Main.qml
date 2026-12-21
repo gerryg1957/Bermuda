@@ -1457,7 +1457,9 @@ ApplicationWindow {
             root.wholeGameReviewActive = false
             boardPane.applyLoadedPosition()
             root.trialTool("notes")
-            studyActionTabs.currentIndex = 1
+            root.studyReturnGame = boardPane.selectedGame
+            root.studyReturnOrigin = root.reviewFromMoveMap ? "map"
+                : root.reviewFromHorrors ? "horrors" : root.reviewFromPersonalReport ? "report" : ""
         }
         onLeaveReview: {
             if (root.reviewFromPersonalReport) root.lastReportMove = gameController.move_number
@@ -3308,6 +3310,33 @@ menuBar: MenuBar {
         if (!studyWriteNotice.visible)
             studySaveMessage = qsTr("Saved in Saved studies. Further edits save automatically.")
     }
+    property var studyReturnGame: null
+    property string studyReturnOrigin: ""
+    function studyBack() {
+        boardPane.sgfEditTool = ""
+        boardPane.annotationTool = ""
+        if (root.studyPaneMode === "document" && gameController.returnToStudyStart()) {
+            boardPane.applyLoadedPosition()
+            return
+        }
+        // Results stay available on the source itself. Restoring its old
+        // snapshot again would replace edits made since returning there.
+        const onMatch = boardPane.investigatingSearch && boardPane.searchSourceGame !== null
+            && boardPane.selectedGame !== boardPane.searchSourceGame
+            && boardPane.selectedGame && boardPane.selectedGame.fromSearchResults
+        if (onMatch || root.josekiSearchUi !== null) {
+            root.trialReturnToSource()
+            return
+        }
+        if (root.studyReturnGame === boardPane.selectedGame && root.studyReturnOrigin) {
+            root.personalReportActive = true
+            if (root.studyReturnOrigin === "map") moveMapDialog.returnToCollection()
+            if (root.studyReturnOrigin === "horrors") horrorsDialog.returnToCollection()
+            root.studyReturnOrigin = ""
+            return
+        }
+        root.trialHome()
+    }
     function trialTool(mode) {
         root.wholeGameReviewActive = false
         root.showStudy()
@@ -3317,8 +3346,8 @@ menuBar: MenuBar {
         if (mode === "notes" || mode === "moves") {
             studyToolsTabs.currentIndex = 0
             boardPane.investigationMode = ""
-            studyActionTabs.currentIndex = mode === "moves" ? 1 : 0
-            if (mode === "moves") {
+            studyActionTabs.currentIndex = 0
+            if (mode === "moves" && gameController.beginStudyVariation()) {
                 studyNextColour.currentIndex = 0
                 boardPane.sgfEditTool = "move"
             }
@@ -3582,6 +3611,8 @@ menuBar: MenuBar {
     }
 
     function finishStudyReplacement() {
+        root.studyReturnGame = null
+        root.studyReturnOrigin = ""
         root.studyWorkspaceAvailable = true
         root.studyWorkspaceActive = true
         root.studyPaneMode = "document"
@@ -4278,6 +4309,15 @@ menuBar: MenuBar {
         height: visible ? implicitHeight : 0
 
         Button { visible: root.navigationTrial; text: qsTr("Home"); enabled: !root.patternSearchBusy && !gameController.whole_game_busy; onClicked: root.trialHome() }
+        Button {
+            visible: root.studyWorkspaceActive && !root.wholeGameReviewActive
+                && !root.playingGame && !boardPane.editingPosition
+            text: qsTr("Back")
+            enabled: !root.patternSearchBusy && !gameController.whole_game_busy
+            ToolTip.visible: hovered
+            ToolTip.text: qsTr("Return to the variation start or previous workspace. Keep all edits.")
+            onClicked: root.studyBack()
+        }
         Button {
             visible: root.wholeGameReviewActive
             text: qsTr("Back")
@@ -5576,6 +5616,8 @@ menuBar: MenuBar {
                                             Layout.leftMargin: 8
                                             Layout.rightMargin: 8
                                             canEditMoves: !boardPane.editingPosition
+                                            playingVariation: boardPane.sgfEditTool === "move"
+                                            canContinue: gameController.can_continue_study
                                             enabled: !root.patternSearchBusy && !gameController.whole_game_busy
                                             activeTool: studyToolsTabs.currentIndex === 2 ? "influence"
                                                 : studyToolsTabs.currentIndex === 1 ? boardPane.investigationMode
@@ -6642,6 +6684,7 @@ menuBar: MenuBar {
                                                 && boardPane.selectedGame !== null
                                                 && !boardPane.editingPosition
                                                 && studyToolsTabs.currentIndex === 0
+                                                && boardPane.sgfEditTool !== "move"
 
                                             Layout.alignment: Qt.AlignLeft
                                             Layout.leftMargin: 8
@@ -6654,20 +6697,12 @@ menuBar: MenuBar {
                                             }
 
                                             TabButton {
-                                                text: qsTr("Moves")
-                                            }
-
-                                            TabButton {
                                                 text: qsTr("Edit")
                                             }
 
-                                                                                        onCurrentIndexChanged: {
+                                            onCurrentIndexChanged: {
                                                 if (currentIndex !== 0)
                                                     boardPane.annotationTool = ""
-
-                                                if (currentIndex !== 1) {
-                                                    boardPane.sgfEditTool = ""
-                                                }
                                             }
                                         }
 
@@ -6680,6 +6715,7 @@ RowLayout {
                                                 && !boardPane.editingPosition
                                                 && studyToolsTabs.currentIndex === 0
                                               && studyActionTabs.currentIndex === 0
+                                              && boardPane.sgfEditTool !== "move"
 
                                             Layout.fillWidth: true
                                             Layout.fillHeight: false
@@ -6761,25 +6797,15 @@ RowLayout {
                                             spacing: 4
 
                                             Flow {
-                                                visible: studyActionTabs.currentIndex === 1
+                                                visible: boardPane.sgfEditTool === "move"
                                                 Layout.fillWidth: true
                                                 spacing: 4
 
-                                                Button {
-                                                    text: qsTr("Play moves")
-                                                                                                        checkable: true
-                                                    checked: boardPane.sgfEditTool === "move"
-                                                    highlighted: checked
-
-                                                    ToolTip.visible: hovered
-                                                    ToolTip.text: qsTr(
-                                                        "Play a different move to create a variation. "
-                                                        + "An existing continuation is followed without duplicating it.")
-
-                                                                                                        onClicked: {
-                                                        boardPane.annotationTool = ""
-                                                        boardPane.sgfEditTool = checked ? "move" : ""
-                                                    }
+                                                Label {
+                                                    text: qsTr("Playing variation")
+                                                    font.bold: true
+                                                    height: studyNextColour.height
+                                                    verticalAlignment: Text.AlignVCenter
                                                 }
 
                                                 ComboBox {
@@ -6797,7 +6823,7 @@ RowLayout {
                                                     ToolTip.text: qsTr(
                                                         "Add a pass as the next SGF continuation.")
 
-                                                                                                        onClicked: {
+                                                    onClicked: {
                                                         boardPane.annotationTool = ""
 
                                                         if (gameController.addStudyPass(studyNextColour.colour)) {
@@ -6809,32 +6835,18 @@ RowLayout {
                                                     }
                                                 }
 
-                                                Button {
-                                                    visible: boardPane.sgfEditTool === "move"
-                                                    text: qsTr("Done")
-
-                                                    ToolTip.visible: hovered
-                                                    ToolTip.text: qsTr("Stop adding moves. The variation is kept.")
-
-                                                    onClicked: {
-                                                        boardPane.sgfEditTool = ""
-                                                    }
-                                                }
-
                                             }
 
                                             Label {
                                                 Layout.fillWidth: true
-                                                visible: studyActionTabs.currentIndex === 1
+                                                visible: boardPane.sgfEditTool === "move"
                                                 wrapMode: Text.WordWrap
-                                                text: boardPane.sgfEditTool === "move"
-                                                    ? qsTr("Click to play moves. A different continuation creates a variation; the original line is kept. Click a tree node to switch lines, or Done to stop playing moves.")
-                                                    : qsTr("Select a tree node, then choose Play moves. Next: Black or Next: White sets the first move colour. Use Add/Edit comment above to annotate the selected node.")
+                                                text: qsTr("Click the board to play. Back returns to the starting position and keeps the variation.")
                                             }
 
                                             Label {
                                                 Layout.fillWidth: true
-                                                visible: studyActionTabs.currentIndex === 1
+                                                visible: boardPane.sgfEditTool === "move"
                                                     && gameController.error_message.length > 0
                                                 text: gameController.error_message
                                                 color: Kirigami.Theme.negativeTextColor
@@ -6842,7 +6854,7 @@ RowLayout {
                                             }
 
                                             RowLayout {
-                                                visible: studyActionTabs.currentIndex === 2
+                                                visible: studyActionTabs.currentIndex === 1 && boardPane.sgfEditTool !== "move"
                                                 Layout.fillWidth: true
                                                 spacing: 4
 
@@ -7394,7 +7406,10 @@ RowLayout {
 
             property var selectedGame: null
             property var studyPlayerRanks: ({})
-            onSelectedGameChanged: root.studySaveMessage = ""
+            onSelectedGameChanged: {
+                root.studySaveMessage = ""
+                sgfEditTool = ""
+            }
 
 
             property string annotationTool: ""
