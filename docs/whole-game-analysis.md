@@ -148,7 +148,7 @@ Selecting another candidate lets the player compare alternatives. Preview
 uses a temporary board and does not edit the game or move its slider.
 
 After pausing/completing analysis, **Save move to study** adds only the chosen
-next move with an analysis/provenance comment, as one undoable edit. It follows
+next move as one undoable edit. It follows
 an existing matching move rather than duplicating it and preserves existing
 comments and sibling variations. The normal Study Library copy-on-write path
 protects imported games and external SGFs.
@@ -204,8 +204,8 @@ whole-game totals, the score graph and the decisions list stay unchanged.
 
 Completed refinements are stored alongside the matching game analysis and
 restored with it. Engine/network/configuration hashes must match the original
-run. Saving a refined move or line into a study includes its focused-search
-provenance. The technical **Analysis details** dialog is no longer shown.
+run. Saving a move or line leaves SGF comments untouched. Estimates and
+provenance remain in the saved analysis. The technical **Analysis details** dialog is no longer shown.
 
 Preview/save verify that the complete loaded replay line matches the report.
 An invalid continuation is rejected without changing the in-memory collection.

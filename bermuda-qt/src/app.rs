@@ -2840,7 +2840,7 @@ impl ffi::BermudaApp {
     }
 
     fn checked_whole_game_candidate(&self, turn: i32, candidate: i32)
-        -> Result<(AnalysisResult, bermuda::AnalysisCandidate, serde_json::Value), String>
+        -> Result<(AnalysisResult, bermuda::AnalysisCandidate), String>
     {
         if !self.whole_game_matches_loaded() {
             return Err("Open the analysed game and line before using this continuation".into());
@@ -2859,13 +2859,13 @@ impl ffi::BermudaApp {
         if candidate.principal_variation.first() != Some(&candidate.vertex) {
             return Err("The engine did not provide a valid continuation sequence".into());
         }
-        Ok((result, candidate, report))
+        Ok((result, candidate))
     }
 
     fn preview_whole_game_candidate(mut self: Pin<&mut Self>, turn: i32, candidate: i32, steps: i32) -> QString {
         self.as_mut().set_error_message(QString::default());
         let result = (|| -> Result<QString, String> {
-            let (result, candidate, _) = self.as_ref().get_ref().checked_whole_game_candidate(turn, candidate)?;
+            let (result, candidate) = self.as_ref().get_ref().checked_whole_game_candidate(turn, candidate)?;
             let rust = self.as_ref();
             let document = rust.rust().loaded_document.as_ref().ok_or("No game loaded")?;
             let position = document.positions.get(turn as usize).ok_or("Invalid position")?;
@@ -2904,32 +2904,14 @@ impl ffi::BermudaApp {
         self.as_mut().set_error_message(QString::default());
         let result = (|| -> Result<(LoadedDocument, i32), String> {
             if self.as_ref().rust().whole_game_busy { return Err("Pause analysis before saving a continuation".into()); }
-            let (result, candidate, report) = self.as_ref().get_ref().checked_whole_game_candidate(turn, candidate)?;
+            let (result, candidate) = self.as_ref().get_ref().checked_whole_game_candidate(turn, candidate)?;
             let mut document = self.as_ref().rust().loaded_document.clone().ok_or("No game loaded")?;
             let history = study_history_entry(&document, turn, None)?;
             let source = study_comment_edit_target(&mut document, turn)?.0;
             let mut collection = document.study.collection.clone().ok_or("Study collection unavailable")?;
-            let description = if full_line { "engine continuation" } else { "candidate move" };
-            let row = report["results"][turn as usize]["candidates"].as_array()
-                .and_then(|items| items.iter().find(|c| c["vertex"] == serde_json::json!(candidate.vertex)))
-                .ok_or("Candidate unavailable")?;
-            let player_proposed = row["user_move"] == true;
-            let origin = if player_proposed { "Player-proposed, KataGo-investigated" } else { "KataGo suggested" };
-            let mut comment = format!("{origin} {description} from move {}\nBlack score lead: {:.2}; Black win probability: {:.2}%\nOriginal visit budget: {}; original root visits: {}\nRules: {}; komi: {}\nAnalysis provenance: {}",
-                turn, candidate.score_lead, candidate.win_rate * 100.0,
-                report["visits"], result.visits, report["rules"], report["komi"], report["provenance"]);
-            if let Some(focused) = row.get("focused_provenance") {
-                if !player_proposed {
-                    comment.push_str(&format!("\nOriginal candidate visits: {}", row["ranking_visits"]));
-                }
-                comment.push_str(&format!("\nFocused root visits after this move: {}\nFocused provenance: {focused}", candidate.visits));
-            } else {
-                comment.push_str(&format!("\nCandidate visits: {}", candidate.visits));
-            }
             let vertices = if full_line { candidate.principal_variation.as_slice() }
                 else { std::slice::from_ref(&candidate.vertex) };
-            let end = insert_analysis_continuation(&mut collection, &source, result.current_player,
-                vertices, &comment)?;
+            let end = insert_analysis_continuation(&mut collection, &source, result.current_player, vertices)?;
             let tree = build_study_tree(&collection).map_err(|e| e.to_string())?;
             let node = tree.node_id_for_source(&end).ok_or("Saved continuation disappeared")?;
             document.study.collection = Some(collection);
@@ -2959,7 +2941,7 @@ impl ffi::BermudaApp {
         executable: &QString, engine: &QString, remote_name: &QString) -> bool {
         let selected = self.as_ref().get_ref().checked_whole_game_candidate(turn, candidate);
         match selected {
-            Ok((_, selected, _)) => {
+            Ok((_, selected)) => {
                 let remote = selected_remote_engine(executable, engine, remote_name);
                 self.start_candidate_investigation(turn, selected.vertex, visits, remote)
             }
@@ -5122,24 +5104,16 @@ fn analysis_vertex_on_board(board: &Board, vertex: AnalysisVertex) -> Result<Opt
 // Build the entire line in a copy: an illegal later move cannot leave a partial edit.
 fn insert_analysis_continuation(
     collection: &mut Collection, source: &StudySourceLocation, mut colour: Colour,
-    vertices: &[AnalysisVertex], comment: &str,
+    vertices: &[AnalysisVertex],
 ) -> Result<StudySourceLocation, String> {
     if vertices.is_empty() { return Err("Empty continuation".into()); }
     let mut edited = collection.clone();
     let mut current = source.clone();
-    let mut first = None;
     for vertex in vertices {
         let position = bermuda::study_position_at_source(&edited, &current)?;
         let point = analysis_vertex_on_board(&position.board, *vertex)?;
         current = bermuda::branch_study_move_after_source(&mut edited, &current, Move { colour, point })?.source;
-        if first.is_none() { first = Some(current.clone()); }
         colour = colour.opponent();
-    }
-    let node = sgf_node_at_mut(&mut edited, &first.ok_or("Empty continuation")?)?;
-    let old = node.values("C").join("\n");
-    if !old.contains(comment) {
-        let combined = if old.is_empty() { comment.to_owned() } else { format!("{old}\n\n{comment}") };
-        node.properties.insert("C".into(), vec![combined]);
     }
     *collection = edited;
     Ok(current)
@@ -6662,18 +6636,30 @@ mod played_game_record_tests {
     }
 
     #[test]
+    fn candidate_save_adds_no_comments_to_new_moves() {
+        let source = StudySourceLocation { variation_path: vec![], sequence_index: 0 };
+        let line = [AnalysisVertex::Point(bermuda::AnalysisPoint { x: 3, y: 15 }), AnalysisVertex::Pass];
+        for vertices in [&line[..1], &line[..]] {
+            let mut collection = parse_collection(b"(;SZ[19])").unwrap();
+            insert_analysis_continuation(&mut collection, &source, Colour::Black, vertices).unwrap();
+            assert_eq!(collection.trees[0].sequence.len(), vertices.len() + 1);
+            assert!(collection.trees[0].sequence.iter().all(|node| node.first("C").is_none()));
+        }
+    }
+
+    #[test]
     fn candidate_save_preserves_main_line_comments_and_reuses_existing_moves() {
         let mut collection = parse_collection(b"(;SZ[19];B[dd]C[human note];W[pp])").unwrap();
         let source = StudySourceLocation { variation_path: vec![], sequence_index: 0 };
         // SGF dd is KataGo (3,15), but storage (3,3). Reuse it, then branch with a pass.
         let line = vec![AnalysisVertex::Point(bermuda::AnalysisPoint { x: 3, y: 15 }), AnalysisVertex::Pass];
         let original = write_collection_sgf(&collection);
-        let end = insert_analysis_continuation(&mut collection, &source, Colour::Black, &line, "KataGo evidence").unwrap();
-        assert_eq!(collection.trees[0].sequence[1].first("C"), Some("human note\n\nKataGo evidence"));
+        let end = insert_analysis_continuation(&mut collection, &source, Colour::Black, &line).unwrap();
+        assert_eq!(collection.trees[0].sequence[1].first("C"), Some("human note"));
         assert_eq!(collection.trees[0].variations[0].sequence[0].first("W"), Some("pp"));
         assert_eq!(sgf_node_at_mut(&mut collection, &end).unwrap().first("W"), Some(""));
         let once = write_collection_sgf(&collection);
-        insert_analysis_continuation(&mut collection, &source, Colour::Black, &line, "KataGo evidence").unwrap();
+        insert_analysis_continuation(&mut collection, &source, Colour::Black, &line).unwrap();
         assert_eq!(write_collection_sgf(&collection), once);
         assert_ne!(once, original);
     }
@@ -6684,7 +6670,7 @@ mod played_game_record_tests {
         let before = write_collection_sgf(&collection);
         let source = StudySourceLocation { variation_path: vec![], sequence_index: 0 };
         let line = vec![AnalysisVertex::Pass, AnalysisVertex::Point(bermuda::AnalysisPoint { x: 3, y: 15 })];
-        assert!(insert_analysis_continuation(&mut collection, &source, Colour::White, &line, "engine comment").is_err());
+        assert!(insert_analysis_continuation(&mut collection, &source, Colour::White, &line).is_err());
         assert_eq!(write_collection_sgf(&collection), before);
     }
 
