@@ -37,6 +37,7 @@ pub mod project_manager;
 pub mod replay;
 pub mod search;
 pub mod sgf;
+pub mod sgf_audit;
 pub mod sgf_writer;
 pub mod study_document;
 pub mod study_edit;

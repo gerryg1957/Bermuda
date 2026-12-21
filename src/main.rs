@@ -102,6 +102,18 @@ impl From<CliSortDirection> for SortDirection {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    /// Compare SGF records against a closed project without modifying it.
+    AuditSgfDir {
+        project: PathBuf,
+        directory: PathBuf,
+        /// Create a new JSON Lines file of absent and invalid records.
+        #[arg(long)]
+        report: Option<PathBuf>,
+        /// Create a new JSON Lines file of every 19×19 occurrence.
+        #[arg(long)]
+        inventory: Option<PathBuf>,
+    },
+
     /// Check managed move files read-only. Close the project first.
     AuditMoves { project: PathBuf },
 
@@ -379,10 +391,94 @@ struct SingleGamePatternSearchRequest {
     search_game_id: i64,
 }
 
+struct AuditOutput {
+    path: PathBuf,
+    writer: std::io::BufWriter<tempfile::NamedTempFile>,
+}
+
+impl AuditOutput {
+    fn new(path: PathBuf) -> Result<Self> {
+        anyhow::ensure!(!path.try_exists()?, "Output already exists at {}", path.display());
+        let parent = path.parent().unwrap_or_else(|| std::path::Path::new("."));
+        let writer = std::io::BufWriter::new(tempfile::NamedTempFile::new_in(parent)?);
+        Ok(Self { path, writer })
+    }
+
+    fn write(&mut self, entry: &impl serde::Serialize) -> Result<()> {
+        use std::io::Write;
+        serde_json::to_writer(&mut self.writer, entry)?;
+        writeln!(self.writer)?;
+        Ok(())
+    }
+
+    fn finish(self) -> Result<()> {
+        self.writer.into_inner()?.persist_noclobber(self.path)?;
+        Ok(())
+    }
+}
+
+fn audit_sgf_directory(
+    project: PathBuf,
+    directory: PathBuf,
+    report: Option<PathBuf>,
+    inventory: Option<PathBuf>,
+) -> Result<()> {
+    use std::time::{Duration, Instant};
+
+    let start = Instant::now();
+    let project = bermuda::project::Project::new("", project);
+    anyhow::ensure!(
+        report.is_none() || report != inventory,
+        "Report and inventory must use different paths"
+    );
+    let mut report = report.map(AuditOutput::new).transpose()?;
+    let mut inventory = inventory.map(AuditOutput::new).transpose()?;
+    eprintln!("Reading project game identities...");
+    let mut last = Instant::now();
+    let summary = bermuda::sgf_audit::run_with_inventory(
+        &project,
+        &directory,
+        |s| {
+            if s.files == 0 || last.elapsed() >= Duration::from_secs(1) {
+                eprintln!("Examined {} SGF files in {:.1}s", s.files, start.elapsed().as_secs_f64());
+                last = Instant::now();
+            }
+        },
+        |finding| {
+            if let Some(output) = &mut report {
+                output.write(&finding)?;
+            }
+            Ok(())
+        },
+        |entry| {
+            if let Some(output) = &mut inventory {
+                output.write(&entry)?;
+            }
+            Ok(())
+        },
+    )?;
+    for output in [report, inventory].into_iter().flatten() {
+        output.finish()?;
+    }
+    println!("SGF files examined: {}", summary.files);
+    println!("Parsed 19×19 records: {}", summary.parsed_19);
+    println!("Non-19×19 records: {}", summary.other_sizes);
+    println!("Invalid records: {}", summary.invalid);
+    println!("Distinct 19×19 identities: {}", summary.distinct());
+    println!("Duplicate records: {}", summary.duplicates());
+    println!("Distinct identities already present: {}", summary.present);
+    println!("Distinct identities absent: {}", summary.absent);
+    println!("Elapsed: {:.3}s", start.elapsed().as_secs_f64());
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let cli = Cli::parse();
 
     match cli.command {
+        Command::AuditSgfDir { project, directory, report, inventory } => {
+            audit_sgf_directory(project, directory, report, inventory)
+        }
         Command::AuditMoves { project } => {
             let root = bermuda::project::Project::new("", project).database_root();
             let audit = bermuda::move_audit::audit_move_files(&root)?;

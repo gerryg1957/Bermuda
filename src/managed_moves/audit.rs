@@ -47,7 +47,7 @@ impl Audit {
 // Even SQLITE_OPEN_READONLY can create WAL/SHM files. Use an immutable
 // connection for a closed catalogue. If there are WAL frames, let SQLite
 // read them beside a private copy, never ignoring uncheckpointed commits.
-fn catalogue(root: &Path) -> Result<(Connection, Option<tempfile::TempDir>)> {
+pub(crate) fn catalogue(root: &Path) -> Result<(Connection, Option<tempfile::TempDir>)> {
     let db = database::metadata_path(root);
     ensure!(
         metadata(&db)?.is_some_and(|m| m.is_file()),

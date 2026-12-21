@@ -158,6 +158,29 @@ cargo run -- --help
 The command-line interface is primarily a development and advanced-user
 interface. Normal use of Bermuda is through the graphical application.
 
+### Audit an external SGF directory
+
+Close the project first. To compare a directory recursively against its
+catalogue without importing or updating anything, run
+
+```bash
+cargo run --release -- audit-sgf-dir PROJECT DIRECTORY --report audit.jsonl
+```
+
+Use the project root for `PROJECT`. Omit both output options for totals only.
+Progress goes to stderr. Each top-level game tree counts as one record.
+An unreadable or unparseable file counts as one invalid record. Duplicate
+records count every occurrence after the first for each canonical identity.
+
+The optional report must be a new file. It lists every absent occurrence
+and invalid record as a JSON line with its path, one-based record number
+(null for file errors), and canonical hash or error message.
+
+Use `--inventory inventory.jsonl` alone or alongside `--report` to create
+a new JSON Lines file with `canonical_hash`, `path` and one-based `record`
+for every successfully parsed 19×19 occurrence, including duplicates and
+games already in the project. Use separate paths for the two outputs.
+
 ## Development status
 
 Bermuda is under active development.

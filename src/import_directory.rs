@@ -306,7 +306,7 @@ fn is_macos_metadata(path: &Path) -> bool {
     })
 }
 
-fn is_sgf(path: &Path) -> bool {
+pub(crate) fn is_sgf(path: &Path) -> bool {
     path.extension()
         .and_then(|extension| extension.to_str())
         .is_some_and(|extension| extension.eq_ignore_ascii_case("sgf"))
